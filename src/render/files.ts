@@ -29,12 +29,13 @@ const TYPES: Record<string, string> = {
   jsonl: 'application/x-ndjson', ndjson: 'application/x-ndjson',
 }
 
-function codePage(env: Env, key: string, text: string, lang: string | undefined, info?: string, comments?: string) {
+function codePage(env: Env, key: string, text: string, lang: string | undefined, etag: string | undefined,
+  info?: string, comments?: string) {
   // page() carries hljs for all rendered pages; the class is enough
   return page(
     key.split('/').pop()!,
     `<pre><code${lang ? ` class="language-${lang}"` : ''}>${esc(text)}</code></pre>`,
-    { copy: true, slug: !env.PUBLIC && key.split('/')[0], info, comments },
+    { copy: true, slug: !env.PUBLIC && key.split('/')[0], info, comments, etag },
   )
 }
 
@@ -69,7 +70,7 @@ function csvCells(text: string) {
 
 const MAX_CSV_ROWS = 1000
 
-function csvPage(env: Env, key: string, text: string, info?: string, comments?: string) {
+function csvPage(env: Env, key: string, text: string, etag: string | undefined, info?: string, comments?: string) {
   const clipped = text.length > 2_000_000
   const rows = csvCells(clipped ? text.slice(0, 2_000_000).replace(/\n[^\n]*$/, '') : text)
   const tr = (cells: string[], tag: string) => `<tr>${cells.map((c) => `<${tag}>${esc(c)}</${tag}>`).join('')}</tr>`
@@ -79,7 +80,7 @@ function csvPage(env: Env, key: string, text: string, info?: string, comments?: 
   return page(
     key.split('/').pop()!,
     `<table><thead>${tr(rows[0] || [], 'th')}</thead><tbody>${shown.map((r) => tr(r, 'td')).join('')}</tbody></table>${note}`,
-    { copy: true, slug: !env.PUBLIC && key.split('/')[0], info, comments },
+    { copy: true, slug: !env.PUBLIC && key.split('/')[0], info, comments, etag },
   )
 }
 
@@ -96,8 +97,13 @@ export async function render(key: string, env: Env, store: ShareStore, accept: s
   // browsers navigating (Accept: text/html) get pretty views; fetch()/curl
   // keep getting raw bytes so html shares can load their own data files
   const wantsHtml = /text\/html/.test(accept || '')
+  // The fingerprint of a rendered page, for its auto-refresh poll. Read it
+  // before the file: a publish between the two reads then gives an old
+  // fingerprint with new text (one more reload), not a page that stays old.
+  const etag = async () => await store.fingerprint(key) ?? undefined
 
   if (ext === 'md') {
+    const tag = wantsHtml ? await etag() : undefined
     const md = await store.getText(key)
     if (md === null) return null
     if (!wantsHtml) {
@@ -106,14 +112,15 @@ export async function render(key: string, env: Env, store: ShareStore, accept: s
       })
     }
     const title = md.match(/^#\s+(.+)$/m)?.[1] ?? key
-    return page(title, marked.parse(md, { async: false }), { copy: true, slug: !env.PUBLIC && key.split('/')[0], info, comments })
+    return page(title, marked.parse(md, { async: false }), { copy: true, slug: !env.PUBLIC && key.split('/')[0], info, comments, etag: tag })
   }
 
   if (wantsHtml && ['json', 'jsonl', 'ndjson', 'csv'].includes(ext)) {
+    const tag = await etag()
     const text = await store.getText(key)
     if (text === null) return null
-    if (ext === 'csv') return csvPage(env, key, text, info, comments)
-    return codePage(env, key, prettyJson(text, ext), 'json', info, comments)
+    if (ext === 'csv') return csvPage(env, key, text, tag, info, comments)
+    return codePage(env, key, prettyJson(text, ext), 'json', tag, info, comments)
   }
 
   if (TYPES[ext]) {
@@ -127,6 +134,7 @@ export async function render(key: string, env: Env, store: ShareStore, accept: s
 
   // Unknown extension: text renders as a highlighted <pre> page; binary
   // content (null byte early on) and non-browser requests get raw bytes.
+  const tag = wantsHtml ? await etag() : undefined
   const buf = await store.getBytes(key)
   if (buf === null) return null
   const binary = new Uint8Array(buf, 0, Math.min(8192, buf.byteLength)).includes(0)
@@ -135,5 +143,5 @@ export async function render(key: string, env: Env, store: ShareStore, accept: s
       headers: { 'content-type': 'application/octet-stream', 'cache-control': 'private, no-cache' },
     })
   }
-  return codePage(env, key, new TextDecoder().decode(buf), CODE_LANGS[ext], info, comments)
+  return codePage(env, key, new TextDecoder().decode(buf), CODE_LANGS[ext], tag, info, comments)
 }

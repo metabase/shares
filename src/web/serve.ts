@@ -77,8 +77,9 @@ async function rawComments(url: URL, store: ShareStore, top: string) {
 
 // framed: the request is a frame navigation (sec-fetch-dest iframe)
 // opened: the request is a top-level document navigation of a browser
+// head: the request is a HEAD request
 export async function serve(url: URL, email: string | null, env: Env, store: ShareStore, accept: string | null,
-  framed = false, opened = false): Promise<Response> {
+  framed = false, opened = false, head = false): Promise<Response> {
   const key = decodeURIComponent(url.pathname.slice(1))
   // share links on the listing go to the content host; '' on a single host
   const content = contentBase(url, env)
@@ -394,6 +395,16 @@ pvPump()
         'cache-control': 'private, no-cache',
       },
     })
+  }
+
+  // HEAD of a file, or of a directory with an index page: the fingerprint
+  // of the file in `etag`, with no file read and no render. The
+  // auto-refresh poll of rendered pages asks this every 15 s per open tab.
+  if (head) {
+    for (const cand of key.endsWith('/') ? INDEX_PAGES.map((n) => key + n) : [key]) {
+      const tag = await store.fingerprint(cand)
+      if (tag) return new Response(null, { headers: { etag: `"${tag}"`, 'cache-control': 'private, no-cache' } })
+    }
   }
 
   const info = infoLink(url, env, store, key.split('/')[0], framed)

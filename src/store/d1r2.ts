@@ -229,14 +229,20 @@ export class D1R2Store implements ShareStore, QueryStore {
       .bind(Date.now(), by, action, slug, detail ? JSON.stringify(detail) : null)
   }
 
-  private async blob(path: string) {
+  // the sha256 of a file: one D1 read, no R2 read
+  async fingerprint(path: string) {
     const [top, rest] = split(path)
     if (!rest) return null
     const pin = pinned(top)
     const row = await (pin
       ? this.db.prepare(`${PINNED_VERSION} AND f.path = ?3`).bind(pin.slug, pin.version, rest)
       : this.db.prepare(CURRENT_FILE).bind(top, rest)).first<{ sha256: string }>()
-    return row ? this.r2.get(blobKey(row.sha256)) : null
+    return row?.sha256 ?? null
+  }
+
+  private async blob(path: string) {
+    const sha = await this.fingerprint(path)
+    return sha ? this.r2.get(blobKey(sha)) : null
   }
 
   async getText(path: string) { return (await this.blob(path))?.text() ?? null }

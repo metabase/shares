@@ -163,7 +163,8 @@ export async function handle(req: Request, env: Env, ctx: ExecutionContext): Pro
   if (priv && !isNavigation(req)) return forbidden()
 
   const accept = req.headers.get('accept')
-  const res = await serve(url, email, env, store, accept, req.headers.get('sec-fetch-dest') === 'iframe')
+  const res = await serve(url, email, env, store, accept, req.headers.get('sec-fetch-dest') === 'iframe', false,
+    req.method === 'HEAD')
   recordView(ctx, store, key, email, res, req)
   return priv ? lockDown(res) : res
 }
@@ -194,7 +195,8 @@ export async function contentHost(req: Request, env: Env, ctx: ExecutionContext)
   }
 
   const accept = req.headers.get('accept')
-  const res = await serve(url, email, env, store, accept, req.headers.get('sec-fetch-dest') === 'iframe', isDocument(req))
+  const res = await serve(url, email, env, store, accept, req.headers.get('sec-fetch-dest') === 'iframe', isDocument(req),
+    req.method === 'HEAD')
   recordView(ctx, store, key, email, res, req)
   return res
 }
@@ -309,5 +311,6 @@ async function appRoutes(req: Request, env: Env, ctx?: ExecutionContext): Promis
     })
   }
 
-  return serve(url, email, env, store, req.headers.get('accept'), req.headers.get('sec-fetch-dest') === 'iframe')
+  return serve(url, email, env, store, req.headers.get('accept'), req.headers.get('sec-fetch-dest') === 'iframe', false,
+    req.method === 'HEAD')
 }

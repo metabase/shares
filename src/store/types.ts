@@ -68,6 +68,10 @@ export interface ShareStore {
   getText(path: string): Promise<string | null>
   getBytes(path: string): Promise<ArrayBuffer | null>
   getStream(path: string): Promise<ReadableStream | null>
+  // a value that changes when the bytes of the file change, or null when
+  // the file does not exist. It must cost less than a read and a render:
+  // the auto-refresh poll of each open page asks for it.
+  fingerprint(path: string): Promise<string | null>
   putFile(path: string, body: ArrayBuffer, uploader: string): Promise<void>
 
   // owner of a slug, or null when nobody has claimed it

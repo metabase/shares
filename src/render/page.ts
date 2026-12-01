@@ -7,6 +7,7 @@ export interface PageOpts {
   slug?: string | false
   info?: string
   comments?: string
+  etag?: string
 }
 
 import ANCHOR_JS from '../client/anchor.js.txt' // text modules
@@ -33,6 +34,11 @@ export function vhash(s: string) {
 // The page then gets a comments button, the panel in a drawer and the
 // script that connects the two (src/client/comments-core.js.txt and
 // comments-page.js.txt).
+// opts.etag: the store fingerprint of the file that the page shows. The
+// auto-refresh poll then asks for the fingerprint only (a HEAD request,
+// answered with no file read and no render) and reloads when it differs.
+// Without it the poll fetches the page and compares the content
+// fingerprint: only correct for a page that is HTML for every Accept.
 // opts.poll: false disables the auto-refresh poll -- the listing page must
 // not re-render itself every 15s (each render costs a KV list; 1k/day cap).
 // The link emoji as the tab icon of every page that page() makes.
@@ -378,12 +384,20 @@ ${opts.slug ? `<footer><small>clone this share: <code>share download ${esc(opts.
     navigator.clipboard.writeText('[' + t + '](' + location.href.split('#')[0] + ')')
   })
   // auto-refresh: reload when a push changes the content fingerprint
-  ${opts.poll === false ? '' : `setInterval(function () {
+  // a comment in work in the panel holds the reload
+  ${opts.poll === false ? '' : opts.etag ? `setInterval(function () {
+    fetch(location.href, { method: 'HEAD', cache: 'no-store' })
+      .then(function (r) {
+        // a proxy can make the tag weak (W/"...")
+        var m = r.ok && /"([^"]+)"/.exec(r.headers.get('etag') || '')
+        if (m && m[1] !== ${JSON.stringify(opts.etag)} && !window.__cmDraft) location.reload()
+      })
+      .catch(function () {})
+  }, 15000)` : `setInterval(function () {
     fetch(location.href, { cache: 'no-store' })
       .then(function (r) { return r.text() })
       .then(function (t) {
         var m = t.match(/name="v" content="([^"]+)"/)
-        // a comment in work in the panel holds the reload
         if (m && m[1] !== '${v}' && !window.__cmDraft) location.reload()
       })
       .catch(function () {})
