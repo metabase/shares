@@ -1,0 +1,114 @@
+// The comment panel /_c/<slug> (app host), in a frame of a rendered share
+// page on the content host. The page in the parent window is not trusted:
+// script of the share runs there. A message from it only fills the quote
+// of the new comment, which the reader sees before the post, opens a
+// thread, or sets the order and the place tags of the threads.
+
+(function () {
+  var data = JSON.parse(document.getElementById('cm-data').textContent)
+  var PARENT = data.parent, LIMITS = data.limits, top = window.parent
+  if (top === window) return
+  function send(m) { m.shares = 'comments'; top.postMessage(m, PARENT) }
+
+  var form = document.getElementById('cm-new')
+  var quote = document.getElementById('cm-quote'), unquote = document.getElementById('cm-unq')
+  var field = form.elements.anchor
+  var openBox = document.getElementById('cm-open'), outBox = document.getElementById('cm-out')
+
+  // a draft: a quote, or text that the reader changed
+  var draft = false
+  function checkDraft() {
+    var on = !!field.value
+    document.querySelectorAll('textarea').forEach(function (t) { if (t.value !== t.defaultValue) on = true })
+    if (on !== draft) { draft = on; send({ type: 'draft', on: on }) }
+  }
+  document.addEventListener('input', checkDraft)
+
+  function setQuote(a) {
+    field.value = a ? JSON.stringify(a) : ''
+    quote.textContent = a ? a.exact : ''
+    quote.hidden = unquote.hidden = !a
+    checkDraft()
+  }
+  unquote.addEventListener('click', function () { setQuote(null) })
+
+  var clip = function (v, n) { return typeof v === 'string' ? v.slice(0, n) : undefined }
+  function threadOf(id) {
+    var all = document.querySelectorAll('article[data-t]')
+    for (var i = 0; i < all.length; i++) if (all[i].getAttribute('data-t') === id) return all[i]
+    return null
+  }
+  function show(id) {
+    var el = threadOf(id)
+    if (!el) return
+    var fold = el.closest('details')
+    if (fold) fold.open = true
+    document.querySelectorAll('article.on').forEach(function (x) { x.classList.remove('on') })
+    el.classList.add('on')
+    el.scrollIntoView({ block: 'nearest' })
+  }
+
+  // Open threads in the order of their places on the page; the threads
+  // whose text is not on the page go to the top.
+  var TAG = { fuzzy: 'text changed', heading: 'near its section', outdated: 'outdated' }
+  function arrange(list) {
+    var rows = []
+    list.slice(0, 5000).forEach(function (p) {
+      var el = p && threadOf(String(p.id))
+      if (!el || (el.parentElement !== openBox && el.parentElement !== outBox)) return
+      var old = el.querySelector('.cm-st')
+      if (old) old.remove()
+      if (Object.prototype.hasOwnProperty.call(TAG, p.state)) {
+        var tag = document.createElement('span')
+        tag.className = 'tag cm-st' + (p.state === 'outdated' ? ' removed' : ' changed')
+        tag.textContent = TAG[p.state]
+        el.querySelector('.cm-h').appendChild(tag)
+      }
+      rows.push({ el: el, state: p.state, pos: Number(p.pos) || 0 })
+    })
+    rows.sort(function (a, b) { return a.pos - b.pos })
+    rows.forEach(function (r) {
+      if (r.state === 'outdated') outBox.appendChild(r.el)
+      else if (r.state !== 'none') openBox.appendChild(r.el)
+      else if (r.el.parentElement !== openBox) openBox.prepend(r.el)
+    })
+    outBox.hidden = !outBox.querySelector('article')
+  }
+
+  window.addEventListener('message', function (e) {
+    if (e.origin !== PARENT || e.source !== top) return
+    var m = e.data
+    if (!m || m.shares !== 'comments') return
+    if (m.type === 'anchor') {
+      var a = m.anchor
+      if (!a || typeof a.exact !== 'string' || !a.exact.trim()) return
+      var out = { exact: clip(a.exact, LIMITS.exact), prefix: clip(a.prefix, LIMITS.context), suffix: clip(a.suffix, LIMITS.context),
+        heading: clip(a.heading, LIMITS.context) }
+      if (Number.isSafeInteger(a.start) && a.start >= 0) out.start = a.start
+      setQuote(out)
+      form.scrollIntoView({ block: 'nearest' })
+      form.elements.body.focus()
+    } else if (m.type === 'show') {
+      show(String(m.id))
+    } else if (m.type === 'placed' && Array.isArray(m.list)) {
+      arrange(m.list)
+    }
+  })
+
+  // a click on the quote of a thread shows its place on the page
+  document.addEventListener('click', function (e) {
+    var q = e.target.closest && e.target.closest('article[data-t] .cm-q')
+    if (!q) return
+    var el = q.closest('article[data-t]')
+    show(el.getAttribute('data-t'))
+    send({ type: 'goto', id: el.getAttribute('data-t') })
+  })
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') send({ type: 'close' }) })
+
+  // the comment that a form post made or changed: its thread
+  var at = location.hash ? document.getElementById(location.hash.slice(1)) : null
+  var cur = at && at.closest('article[data-t]')
+  if (cur) cur.classList.add('on')
+  send({ type: 'threads', threads: data.threads, open: data.open, focus: cur ? cur.getAttribute('data-t') : null })
+  send({ type: 'draft', on: false })
+})()

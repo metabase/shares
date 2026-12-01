@@ -6,13 +6,19 @@ export interface PageOpts {
   poll?: boolean
   slug?: string | false
   info?: string
+  comments?: string
+  etag?: string
 }
+
+import ANCHOR_JS from '../client/anchor.js.txt' // text modules
+import CORE_JS from '../client/comments-core.js.txt'
+import COMMENTS_JS from '../client/comments-page.js.txt'
 
 export const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!))
 
 // content fingerprint for the auto-refresh poll; djb2 is plenty for
 // "did it change" and keeps page() synchronous
-function vhash(s: string) {
+export function vhash(s: string) {
   let h = 5381
   for (let i = 0; i < s.length; i++) h = (h * 33 + s.charCodeAt(i)) >>> 0
   return h.toString(36)
@@ -24,22 +30,23 @@ function vhash(s: string) {
 // opts.copy: show the fixed top-right button that copies the raw file.
 // opts.info: the share's page in the app (files, versions, details); an
 // "info" button next to copy goes there.
+// opts.comments: the URL of the comment panel of this file on the app host.
+// The page then gets a comments button, the panel in a drawer and the
+// script that connects the two (src/client/comments-core.js.txt and
+// comments-page.js.txt).
+// opts.etag: the store fingerprint of the file that the page shows. The
+// auto-refresh poll then asks for the fingerprint only (a HEAD request,
+// answered with no file read and no render) and reloads when it differs.
+// Without it the poll fetches the page and compares the content
+// fingerprint: only correct for a page that is HTML for every Accept.
 // opts.poll: false disables the auto-refresh poll -- the listing page must
 // not re-render itself every 15s (each render costs a KV list; 1k/day cap).
 // The link emoji as the tab icon of every page that page() makes.
 const FAVICON = 'data:image/svg+xml,' + encodeURIComponent(
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text y=".9em" font-size="90">🔗</text></svg>')
 
-export function page(title: string, body: string, opts: PageOpts = {}) {
-  const v = vhash(opts.vsrc || body)
-  return new Response(
-    `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${esc(title)}</title>
-<link rel="icon" href="${FAVICON}">
-<meta name="v" content="${v}">
-<script>try{var _t=localStorage.getItem('theme');if(_t)document.documentElement.setAttribute('data-theme',_t)}catch(e){}</script>
-<style>
-  :root{--bg:#fff;--fg:#1f2328;--muted:#59636e;--link:#0969da;--border:#d1d9e0;
+// the colours of each theme, for every HTML document of the worker
+export const THEME_CSS = `  :root{--bg:#fff;--fg:#1f2328;--muted:#59636e;--link:#0969da;--border:#d1d9e0;
     --code-bg:#f6f8fa;--acc1:#953800;--acc2:#1a7f37;--target:#fff8c5;--danger:#cf222e;--hover:#f3f5f7}
   @media (prefers-color-scheme: dark){:root:not([data-theme=light]){--bg:#0d1117;--fg:#e6edf3;
     --muted:#8b949e;--link:#4493f8;--border:#30363d;--code-bg:#161b22;
@@ -50,7 +57,43 @@ export function page(title: string, body: string, opts: PageOpts = {}) {
     --border:#292e42;--code-bg:#16161e;--acc1:#ff9e64;--acc2:#9ece6a;--target:#33301f;--danger:#f7768e;--hover:#1f2335}
   :root[data-theme=nord]{--bg:#2e3440;--fg:#d8dee9;--muted:#a2adc2;--link:#88c0d0;
     --border:#3b4252;--code-bg:#3b4252;--acc1:#dc9580;--acc2:#a3be8c;--target:#4c566a;--danger:#de878f;--hover:#353c4a}
-  body{max-width:42rem;margin:2rem auto;padding:0 1rem;font:16px/1.6 -apple-system,system-ui,sans-serif;
+`
+
+// the drawer with the comment panel, the Comment control of a selection
+// and the highlights of comment anchors
+const COMMENTS_CSS = `
+  #cmd{position:fixed;top:0;right:0;bottom:0;z-index:12;width:min(24rem,100vw);display:flex;flex-direction:column;
+    background:var(--bg);border-left:1px solid var(--border);box-shadow:-4px 0 16px rgba(0,0,0,.15);
+    transform:translateX(100%);visibility:hidden;transition:transform .15s,visibility .15s}
+  html.cmo #cmd{transform:none;visibility:visible}
+  @media (prefers-reduced-motion:reduce){#cmd{transition:none}}
+  #cmd iframe{flex:1;border:0;width:100%;min-height:0}
+  .cmd-h{display:flex;align-items:center;justify-content:space-between;padding:.45rem .75rem;
+    border-bottom:1px solid var(--border);font-size:.85rem;font-weight:600}
+  .cmd-h button,#cmsel{font:inherit;font-size:.75rem;color:var(--muted);background:var(--code-bg);
+    border:1px solid var(--border);border-radius:6px;padding:.15em .6em;cursor:pointer}
+  .cmd-h button:hover{color:var(--fg);border-color:var(--muted)}
+  #cmsel{position:absolute;z-index:11;color:var(--bg);background:var(--link);border-color:var(--link);
+    font-weight:500;box-shadow:0 2px 8px rgba(0,0,0,.25)}
+  #cmb{white-space:nowrap}
+  html.cmo #tbar,html.cmo #thg{right:calc(min(24rem,100vw) + .75rem)}
+  /* the page moves out from under the open drawer when the window has the room */
+  @media (min-width:60rem){html.cmo body{margin-right:max(25rem,calc((100vw - 42rem) / 2))}}
+  ::highlight(cm){background-color:rgba(255,212,0,.32)}
+  ::highlight(cm-near){text-decoration:underline dashed rgba(230,160,0,.9)}
+  ::highlight(cm-on){background-color:rgba(255,166,0,.6)}
+`
+
+export function page(title: string, body: string, opts: PageOpts = {}) {
+  const v = vhash(opts.vsrc || body)
+  return new Response(
+    `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${esc(title)}</title>
+<link rel="icon" href="${FAVICON}">
+<meta name="v" content="${v}">
+<script>try{var _t=localStorage.getItem('theme');if(_t)document.documentElement.setAttribute('data-theme',_t)}catch(e){}</script>
+<style>
+${THEME_CSS}  body{max-width:42rem;margin:2rem auto;padding:0 1rem;font:16px/1.6 -apple-system,system-ui,sans-serif;
     background:var(--bg);color:var(--fg)}
   /* pre/table break out of the 42rem prose column: as wide as content needs,
      capped at the viewport, centered; overflow-x scrolls only past that */
@@ -108,13 +151,16 @@ export function page(title: string, body: string, opts: PageOpts = {}) {
   #tbar>:hover{color:var(--fg);border-color:var(--muted)}
   #thg{position:fixed;bottom:.75rem;right:.75rem;z-index:9;font:inherit;font-size:.75rem;
     color:var(--muted);background:var(--code-bg);border:1px solid var(--border);
-    border-radius:6px;padding:.1em .3em}
+    border-radius:6px;padding:.1em .3em}${opts.comments ? COMMENTS_CSS : ''}
 </style>
 <link rel="stylesheet" data-hl media="(prefers-color-scheme: light)" href="${HLJS}/styles/github.min.css">
 <link rel="stylesheet" data-hl media="(prefers-color-scheme: dark)" href="${HLJS}/styles/github-dark.min.css">
-${opts.copy || opts.info ? `<div id="tbar">${opts.info ? `<a id="info" href="${esc(opts.info)}" title="files, versions and details of this share">info</a>` : ''}${
+${opts.copy || opts.info || opts.comments ? `<div id="tbar">${opts.info ? `<a id="info" href="${esc(opts.info)}" title="files, versions and details of this share">info</a>` : ''}${
+  opts.comments ? '<button id="cmb" title="comments on this file" aria-expanded="false" aria-controls="cmd">comments</button>' : ''}${
   opts.copy ? '<button id="cpall" title="copy raw file contents">copy</button>' : ''}</div>` : ''}
-${body}
+${opts.comments ? `<div id="doc">${body}</div>
+<aside id="cmd" aria-label="Comments" data-src="${esc(opts.comments)}"><div class="cmd-h"><span>Comments</span><button id="cmd-x" type="button">close</button></div></aside>
+<button id="cmsel" type="button" hidden>Comment</button>` : body}
 ${opts.slug ? `<footer><small>clone this share: <code>share download ${esc(opts.slug)}</code>
  (no cli yet? grab it at <a href="/_token">/_token</a>)</small></footer>` : ''}
 <script src="${HLJS}/highlight.min.js"></script>
@@ -338,17 +384,31 @@ ${opts.slug ? `<footer><small>clone this share: <code>share download ${esc(opts.
     navigator.clipboard.writeText('[' + t + '](' + location.href.split('#')[0] + ')')
   })
   // auto-refresh: reload when a push changes the content fingerprint
-  ${opts.poll === false ? '' : `setInterval(function () {
+  // a comment in work in the panel holds the reload
+  ${opts.poll === false ? '' : opts.etag ? `setInterval(function () {
+    fetch(location.href, { method: 'HEAD', cache: 'no-store' })
+      .then(function (r) {
+        // a proxy can make the tag weak (W/"...")
+        var m = r.ok && /"([^"]+)"/.exec(r.headers.get('etag') || '')
+        if (m && m[1] !== ${JSON.stringify(opts.etag)} && !window.__cmDraft) location.reload()
+      })
+      .catch(function () {})
+  }, 15000)` : `setInterval(function () {
     fetch(location.href, { cache: 'no-store' })
       .then(function (r) { return r.text() })
       .then(function (t) {
         var m = t.match(/name="v" content="([^"]+)"/)
-        if (m && m[1] !== '${v}') location.reload()
+        if (m && m[1] !== '${v}' && !window.__cmDraft) location.reload()
       })
       .catch(function () {})
   }, 15000)`}
 })()
-</script>`,
+</script>${opts.comments ? `
+<script>(function () {
+${ANCHOR_JS}
+${CORE_JS}
+${COMMENTS_JS}
+})()</script>` : ''}`,
     { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'private, no-cache' } },
   )
 }

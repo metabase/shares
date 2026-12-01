@@ -41,6 +41,14 @@ export class KvStore implements ShareStore {
   getBytes(path: string) { return this.kv.get(path, 'arrayBuffer') }
   getStream(path: string) { return this.kv.get(path, 'stream') }
 
+  // KV keeps no hash of a value: read the bytes and hash them
+  async fingerprint(path: string) {
+    const body = await this.getBytes(path)
+    if (body === null) return null
+    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', body))
+    return [...hash].map((b) => b.toString(16).padStart(2, '0')).join('')
+  }
+
   async putFile(path: string, body: ArrayBuffer, uploader: string) {
     // timestamp feeds the listing's newest-first sort; o shows in admin view
     await this.kv.put(path, body, { metadata: { t: Date.now(), o: uploader } })

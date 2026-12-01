@@ -13,7 +13,9 @@ import { approvePath, deviceApi, formPost } from './web/tokens'
 import { serve } from './web/serve'
 import { managePost } from './web/manage'
 import { isUpload, upload } from './web/upload'
+import { isPanel, panelCsp, panelLogin, panelPage, panelPost } from './web/panel'
 import { notFound } from './render/page'
+import { RAW_CLIENT_PATH, rawClient } from './render/raw-comments'
 import { baseSlug, storeFor, type ShareStore } from './store'
 import { appBase, contentBase } from './origins'
 
@@ -85,6 +87,12 @@ function isNavigation(req: Request) {
   return !(mode && mode !== 'navigate') && !(dest && dest !== 'document')
 }
 
+// A top-level document navigation, by the fetch metadata that a browser
+// sends. A request without them is not one: the bytes of a raw HTML file
+// change only for a reader who opens it as a page.
+const isDocument = (req: Request) => req.headers.get('sec-fetch-mode') === 'navigate'
+  && req.headers.get('sec-fetch-dest') === 'document'
+
 // A frame navigation that a same-site page started (the redirect from the
 // content host keeps sec-fetch-site same-site). The answer is a redirect
 // only: the frame never shows an app-host document.
@@ -155,7 +163,8 @@ export async function handle(req: Request, env: Env, ctx: ExecutionContext): Pro
   if (priv && !isNavigation(req)) return forbidden()
 
   const accept = req.headers.get('accept')
-  const res = await serve(url, email, env, store, accept, req.headers.get('sec-fetch-dest') === 'iframe')
+  const res = await serve(url, email, env, store, accept, req.headers.get('sec-fetch-dest') === 'iframe', false,
+    req.method === 'HEAD')
   recordView(ctx, store, key, email, res, req)
   return priv ? lockDown(res) : res
 }
@@ -173,6 +182,8 @@ export async function contentHost(req: Request, env: Env, ctx: ExecutionContext)
   }
 
   if (url.pathname === '/_auth') return acceptTicket(url, env)
+  // the comment client of raw HTML files: public code, no session
+  if (url.pathname === RAW_CLIENT_PATH && !env.PUBLIC) return rawClient(url)
 
   const key = keyOf(url)
   if (isPrivatePage(key)) return Response.redirect(`${app}/${key}`, 302)
@@ -184,7 +195,8 @@ export async function contentHost(req: Request, env: Env, ctx: ExecutionContext)
   }
 
   const accept = req.headers.get('accept')
-  const res = await serve(url, email, env, store, accept, req.headers.get('sec-fetch-dest') === 'iframe')
+  const res = await serve(url, email, env, store, accept, req.headers.get('sec-fetch-dest') === 'iframe', isDocument(req),
+    req.method === 'HEAD')
   recordView(ctx, store, key, email, res, req)
   return res
 }
@@ -211,9 +223,43 @@ async function acceptTicket(url: URL, env: Env) {
 }
 
 // App host: API, login, tokens and the UI. Share content goes to the
-// content host. Every response refuses framing.
+// content host. Every response refuses framing, but the comment panel:
+// the content host frames it.
 export async function appHost(req: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
+  const url = new URL(req.url)
+  if (isPanel(url) && !env.PUBLIC) {
+    const res = await panel(req, url, env)
+    if (res.headers.has('content-security-policy')) return res
+    const out = new Response(res.body, res)
+    out.headers.set('content-security-policy', panelCsp(url, env))
+    return out
+  }
   return lockDown(await appRoutes(req, env, ctx))
+}
+
+// /_c/<slug>: the comment panel, a document for a frame in a rendered page
+// of the content host. GET answers only a frame navigation that a
+// same-site page started (the content page, or the panel itself after a
+// post). POST is a form of the panel in its frame: the Origin must be this
+// origin, so no other page can submit it.
+async function panel(req: Request, url: URL, env: Env): Promise<Response> {
+  const store = storeFor(env)
+  if (req.method === 'POST') {
+    const site = req.headers.get('sec-fetch-site')
+    const dest = req.headers.get('sec-fetch-dest')
+    if (req.headers.get('origin') !== url.origin || (site && site !== 'same-origin') || (dest && dest !== 'iframe')) return forbidden()
+    const email = await sessionEmail(req, env, COOKIE.app)
+    if (!email) return new Response('not signed in; reload the page\n', { status: 401 })
+    return panelPost(req, url, env, store, email)
+  }
+  if (req.method !== 'GET') return forbidden()
+  // opened as a page of its own: the share page has the same threads
+  if (req.headers.get('sec-fetch-dest') === 'document' && isNavigation(req)) {
+    return Response.redirect(`${url.origin}/_s/${url.pathname.slice('/_c/'.length)}#comments`, 302)
+  }
+  if (!isFrameLogin(req)) return forbidden()
+  const email = await sessionEmail(req, env, COOKIE.app)
+  return email ? panelPage(url, env, store, email) : panelLogin(url, env)
 }
 
 async function appRoutes(req: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
@@ -265,5 +311,6 @@ async function appRoutes(req: Request, env: Env, ctx?: ExecutionContext): Promis
     })
   }
 
-  return serve(url, email, env, store, req.headers.get('accept'), req.headers.get('sec-fetch-dest') === 'iframe')
+  return serve(url, email, env, store, req.headers.get('accept'), req.headers.get('sec-fetch-dest') === 'iframe', false,
+    req.method === 'HEAD')
 }

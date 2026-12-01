@@ -11,3 +11,8 @@ declare module '*/cli/install.sh' {
   const text: string
   export default text
 }
+// browser scripts that the worker puts into its pages (src/client/)
+declare module '*.js.txt' {
+  const text: string
+  export default text
+}
