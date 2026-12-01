@@ -77,8 +77,16 @@ const COMMENTS_CSS = `
     font-weight:500;box-shadow:0 2px 8px rgba(0,0,0,.25)}
   #cmb{white-space:nowrap}
   html.cmo #tbar,html.cmo #thg{right:calc(min(24rem,100vw) + .75rem)}
-  /* the page moves out from under the open drawer when the window has the room */
-  @media (min-width:60rem){html.cmo body{margin-right:max(25rem,calc((100vw - 42rem) / 2))}}
+  /* When the window has the room, the page uses only the space left of the
+     open drawer: the text column is in the middle of that space, and the
+     blocks that are wider than the column end before the drawer. Browser
+     zoom makes the window narrower in rem. */
+  @media (min-width:44rem){
+    html.cmo{--cmw:24rem}
+    html.cmo body{margin-right:calc(var(--cmw) + max(0px,(100vw - var(--cmw) - 44rem) / 2))}
+    html.cmo :is(pre,table){max-width:calc(100vw - var(--cmw) - 2rem)}
+    html.cmo :is(.mermaid,.reladraw){width:min(56rem,100vw - var(--cmw) - 2rem)}
+  }
   ::highlight(cm){background-color:rgba(255,212,0,.32)}
   ::highlight(cm-near){text-decoration:underline dashed rgba(230,160,0,.9)}
   ::highlight(cm-on){background-color:rgba(255,166,0,.6)}
