@@ -30,10 +30,10 @@ export interface AuditEntry {
 }
 
 import type {
-  Collection, CollectionUpdate, ImportRequest, ImportResponse, ShareAttrs, ShareInfo, ShareManifest, VersionInfo, Visibility,
+  Comment, CommentCreate, CommentThread, Collection, CollectionUpdate, ImportRequest, ImportResponse, ShareAttrs, ShareInfo, ShareManifest, VersionInfo, Visibility,
 } from '../api-types'
 
-export type { Collection, CollectionUpdate, ShareAttrs, ShareInfo, ShareManifest, VersionInfo, Visibility }
+export type { Comment, CommentCreate, CommentThread, Collection, CollectionUpdate, ShareAttrs, ShareInfo, ShareManifest, VersionInfo, Visibility }
 
 export const VISIBILITIES: readonly Visibility[] = ['private', 'org', 'public']
 
@@ -170,6 +170,24 @@ export interface QueryStore {
   rename(slug: string, to: string, by: string): Promise<void>
   // new owner; audit logged; the visibility stays. The caller checks the email.
   transfer(slug: string, to: string, by: string): Promise<void>
+
+  // Comment threads. The caller checks who may do what; the store checks
+  // the values. A missing comment or share is StoreError(404).
+  // Threads oldest first. path: the threads of one file ('' = on the whole
+  // share). open: only threads that are not resolved.
+  comments(slug: string, filter?: { path?: string; open?: boolean }): Promise<CommentThread[]>
+  // one comment, also a deleted one; null when the share has no such comment
+  comment(slug: string, id: string): Promise<Comment | null>
+  // a new thread, or a reply when c.parent names a thread root
+  addComment(slug: string, c: CommentCreate, author: string): Promise<Comment>
+  editComment(slug: string, id: string, body: string): Promise<Comment>
+  // by: who resolves the thread; null opens it again. A deleted root is a
+  // thread only while it has a live reply (the list shows it); else 404.
+  resolveComment(slug: string, id: string, by: string | null): Promise<Comment>
+  // removes the text and keeps the row; audit logged
+  deleteComment(slug: string, id: string, by: string): Promise<void>
+  // open threads per slug, for lists; slugs without one are left out
+  openThreads(slugs: string[]): Promise<Map<string, number>>
 }
 
 // the files that the content host renders at /<slug>/, first match wins

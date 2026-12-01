@@ -11,6 +11,7 @@ import type { CommitFile, QueryStore, ShareAttrs, ShareInfo, ShareStore } from '
 import type { ServiceCaller } from '../tokens'
 import { revokeServiceToken } from '../tokens'
 import { badSlug, publishResponse } from './cli'
+import { commentsApi } from './comments'
 
 type Access = 'read' | 'write'
 
@@ -158,9 +159,17 @@ async function dispatch(req: Request, url: URL, env: Env, store: ShareStore & Qu
   }
   if (key.startsWith('_api/shares/')) {
     const [slug, sub, ...extra] = key.slice('_api/shares/'.length).split('/')
-    if (extra.length || !slug || slug.startsWith('_')) return error(404, 'not found')
+    const comments = sub === 'comments' && extra.length <= 1
+    if ((extra.length && !comments) || !slug || slug.startsWith('_')) return error(404, 'not found')
     const share = await readable(slug)
     if (!share || !inScope('read', share)) return outOfScope()
+    // the token comments as agent:<name>. It deletes the comments of
+    // others only on a share that it owns.
+    if (comments) {
+      const write = can('write', share.collection)
+      return commentsApi(req, url, store, slug, extra[0],
+        { author: who.agent, write, deleteAny: write && share.owner === viewer })
+    }
     if (sub === undefined && req.method === 'POST') {
       const attrs = await body<ShareAttrs>(req)
       if (!can('write', share.collection)

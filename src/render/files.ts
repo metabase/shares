@@ -1,6 +1,7 @@
 import type { Env } from '../env'
 import type { ShareStore } from '../store'
 import { CODE_LANGS, esc, page } from './page'
+import { withRawComments } from './raw-comments'
 
 import { marked } from 'marked'
 import markedFootnote from 'marked-footnote'
@@ -28,12 +29,12 @@ const TYPES: Record<string, string> = {
   jsonl: 'application/x-ndjson', ndjson: 'application/x-ndjson',
 }
 
-function codePage(env: Env, key: string, text: string, lang: string | undefined, info?: string) {
+function codePage(env: Env, key: string, text: string, lang: string | undefined, info?: string, comments?: string) {
   // page() carries hljs for all rendered pages; the class is enough
   return page(
     key.split('/').pop()!,
     `<pre><code${lang ? ` class="language-${lang}"` : ''}>${esc(text)}</code></pre>`,
-    { copy: true, slug: !env.PUBLIC && key.split('/')[0], info },
+    { copy: true, slug: !env.PUBLIC && key.split('/')[0], info, comments },
   )
 }
 
@@ -68,7 +69,7 @@ function csvCells(text: string) {
 
 const MAX_CSV_ROWS = 1000
 
-function csvPage(env: Env, key: string, text: string, info?: string) {
+function csvPage(env: Env, key: string, text: string, info?: string, comments?: string) {
   const clipped = text.length > 2_000_000
   const rows = csvCells(clipped ? text.slice(0, 2_000_000).replace(/\n[^\n]*$/, '') : text)
   const tr = (cells: string[], tag: string) => `<tr>${cells.map((c) => `<${tag}>${esc(c)}</${tag}>`).join('')}</tr>`
@@ -78,14 +79,20 @@ function csvPage(env: Env, key: string, text: string, info?: string) {
   return page(
     key.split('/').pop()!,
     `<table><thead>${tr(rows[0] || [], 'th')}</thead><tbody>${shown.map((r) => tr(r, 'td')).join('')}</tbody></table>${note}`,
-    { copy: true, slug: !env.PUBLIC && key.split('/')[0], info },
+    { copy: true, slug: !env.PUBLIC && key.split('/')[0], info, comments },
   )
 }
 
 // Returns a Response, or null when the key doesn't exist. info: the link
-// of the info button on rendered pages (none when undefined).
-export async function render(key: string, env: Env, store: ShareStore, accept: string | null, info?: string): Promise<Response | null> {
+// of the info button on rendered pages (none when undefined). panel: the
+// URL of the comment panel of the share, ready for the `f` parameter (the
+// file); rendered pages get the panel of their file (none when undefined).
+// raw: asked only for an HTML file with a panel; true gives the file the
+// script element of the comment client (none when undefined).
+export async function render(key: string, env: Env, store: ShareStore, accept: string | null, info?: string,
+  panel?: string, raw?: () => Promise<boolean>): Promise<Response | null> {
   const ext = key.split('.').pop()!.toLowerCase()
+  const comments = panel ? `${panel}f=${encodeURIComponent(key.slice(key.indexOf('/') + 1))}` : undefined
   // browsers navigating (Accept: text/html) get pretty views; fetch()/curl
   // keep getting raw bytes so html shares can load their own data files
   const wantsHtml = /text\/html/.test(accept || '')
@@ -99,22 +106,23 @@ export async function render(key: string, env: Env, store: ShareStore, accept: s
       })
     }
     const title = md.match(/^#\s+(.+)$/m)?.[1] ?? key
-    return page(title, marked.parse(md, { async: false }), { copy: true, slug: !env.PUBLIC && key.split('/')[0], info })
+    return page(title, marked.parse(md, { async: false }), { copy: true, slug: !env.PUBLIC && key.split('/')[0], info, comments })
   }
 
   if (wantsHtml && ['json', 'jsonl', 'ndjson', 'csv'].includes(ext)) {
     const text = await store.getText(key)
     if (text === null) return null
-    if (ext === 'csv') return csvPage(env, key, text, info)
-    return codePage(env, key, prettyJson(text, ext), 'json', info)
+    if (ext === 'csv') return csvPage(env, key, text, info, comments)
+    return codePage(env, key, prettyJson(text, ext), 'json', info, comments)
   }
 
   if (TYPES[ext]) {
     const body = await store.getStream(key)
     if (body === null) return null
-    return new Response(body, {
+    const res = new Response(body, {
       headers: { 'content-type': TYPES[ext], 'cache-control': 'private, no-cache' },
     })
+    return ext === 'html' && comments && raw && await raw() ? withRawComments(res, comments) : res
   }
 
   // Unknown extension: text renders as a highlighted <pre> page; binary
@@ -127,5 +135,5 @@ export async function render(key: string, env: Env, store: ShareStore, accept: s
       headers: { 'content-type': 'application/octet-stream', 'cache-control': 'private, no-cache' },
     })
   }
-  return codePage(env, key, new TextDecoder().decode(buf), CODE_LANGS[ext], info)
+  return codePage(env, key, new TextDecoder().decode(buf), CODE_LANGS[ext], info, comments)
 }

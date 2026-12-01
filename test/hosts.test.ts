@@ -280,7 +280,7 @@ describe('app host', () => {
     const top = slug('inf')
     await publish(top, { 'index.md': '# i', 'a.json': '{}', 'b.csv': 'x\n1', 'c.py': 'x = 1' })
     const cookie = await contentCookie('pat@metabase.com')
-    const bar = `<div id="tbar"><a id="info" href="${APP}/_s/${top}" title="files, versions and details of this share">info</a><button id="cpall"`
+    const bar = `<div id="tbar"><a id="info" href="${APP}/_s/${top}" title="files, versions and details of this share">info</a><button id="cmb" title="comments on this file" aria-expanded="false" aria-controls="cmd">comments</button><button id="cpall"`
     for (const path of [`/${top}/`, `/${top}/index.md`, `/${top}/a.json`, `/${top}/b.csv`, `/${top}/c.py`]) {
       expect(await (await onContent(path, { headers: { ...NAV, cookie } })).text(), path).toContain(bar)
     }
@@ -294,8 +294,11 @@ describe('app host', () => {
   it('serves user HTML as published, with no info button', async () => {
     const top = slug('uh')
     await publish(top, { 'index.html': '<p>mine</p>' })
-    const r = await onContent(`/${top}/`, { headers: { ...NAV, cookie: await contentCookie('pat@metabase.com') } })
-    expect(await r.text()).toBe('<p>mine</p>')
+    const cookie = await contentCookie('pat@metabase.com')
+    // a page that a reader opens: the bytes, then only the script element of the comment client
+    const r = await onContent(`/${top}/`, { headers: { ...NAV, cookie } })
+    expect(await r.text()).toMatch(/^<p>mine<\/p><script async src="\/_comments\.js\?v=[0-9a-z]+" data-panel="[^"<>]*"><\/script>$/)
+    expect(await (await onContent(`/${top}/index.html`, { headers: { cookie } })).text()).toBe('<p>mine</p>')
   })
 
   it('starts the index frame closed on the share page when the share opens on its index page', async () => {

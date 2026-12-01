@@ -19,8 +19,9 @@ const vars = (hs: readonly string[]) => hs.map((h, i) => `--h${i}:${h}`).join(';
 
 // Put STYLE before the page body. Wrap the page in <div class="app">.
 // It also holds the toast and the click handler of the copy buttons
-// (copyLink, codeBlock).
-export const STYLE = `<style>
+// (copyLink, codeBlock). STYLE_CSS is the stylesheet alone, for a document
+// that runs no inline script of the shell (the comment panel).
+export const STYLE_CSS = `<style>
   :root{${vars(HUES.light)}}
   @media (prefers-color-scheme: dark){:root:not([data-theme=light]){${vars(HUES.dark)}}}
   :root[data-theme=dark]{${vars(HUES.dark)}}
@@ -192,7 +193,7 @@ ${[0, 1, 2, 3, 4, 5, 6].map((i) => `  .app .av.h${i}{--av:var(--h${i})}`).join('
   .app .ic:hover{color:var(--fg)}
   .app .ic svg{display:block;width:16px;height:16px}
   .sh .acts .ic{padding:.4rem}
-  .app button:focus-visible,.app .btn:focus-visible,.app a.nm:focus-visible,.lst a.ti:focus-visible,.lst a.cc:focus-visible{outline:2px solid var(--link);outline-offset:2px}
+  .app button:focus-visible,.app .btn:focus-visible,.app a.nm:focus-visible,.lst a.ti:focus-visible,.lst a.cc:focus-visible,.lst a.oc:focus-visible{outline:2px solid var(--link);outline-offset:2px}
   .app .cb{position:relative}
   .app .cb pre{margin:0;border:1px solid var(--border);padding:.6rem 3rem .6rem .8rem}
   .app .cb pre code.hljs{background:none;padding:0}
@@ -208,7 +209,9 @@ ${[0, 1, 2, 3, 4, 5, 6].map((i) => `  .app .av.h${i}{--av:var(--h${i})}`).join('
     transition:opacity .15s,transform .15s}
   #toast.on{opacity:1;transform:translate(-50%,0)}
   @media (prefers-reduced-motion:reduce){#toast{transition:none}}
-</style>
+</style>`
+
+export const STYLE = `${STYLE_CSS}
 <div id="toast" role="status" aria-live="polite"></div>
 <script>
 (function () {
@@ -243,6 +246,7 @@ export const ICON = {
   lock: svg('<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>'),
   file: svg('<path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><polyline points="13 2 13 9 20 9"/>'),
   info: svg('<circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>'),
+  comment: svg('<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>'),
   copy: svg('<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>'),
 }
 

@@ -6,8 +6,8 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { hostname, tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import type {
-  DeviceStartResponse, DeviceTokenResponse, PublishRequest, PublishResponse, ServiceTokenCreate, ServiceTokenCreated,
-  ServiceTokenInfo, ShareAttrs, ShareInfo, TokenInfo, VersionInfo, Visibility, WhoAmI,
+  Comment, CommentCreate, CommentThread, CommentUpdate, DeviceStartResponse, DeviceTokenResponse, PublishRequest,
+  PublishResponse, ServiceTokenCreate, ServiceTokenCreated, ServiceTokenInfo, ShareAttrs, ShareInfo, TokenInfo, VersionInfo, Visibility, WhoAmI,
 } from '../src/api-types'
 import { filePathUrl, parseLines, parseViews } from '../src/api-types'
 import { DEFAULT_APP, loadConfig, updateConfig, type Config } from './config'
@@ -36,6 +36,16 @@ export const HELP = `usage: share <file-or-dir> [name]        publish (new slug 
        share log <url-or-slug>           versions of a share, newest first
        share --local <url-or-slug>[/file]  print the local path a share came from
        share views <url-or-slug>         who viewed a share (email, count, last)
+       share comments <url-or-slug>[/file] [--file <path>] [--all]
+                                         open comment threads of a share or of one
+                                         file; --all adds the resolved ones
+       share comment <url-or-slug>[/file] -m <text> [--file <path>] [--quote <text>]
+                                         start a thread on the share, on a file, or
+                                         on text of a file (--quote)
+       share comment <url-or-slug> --reply <id> -m <text>
+                                         reply to a thread
+       share resolve <url-or-slug> <id>  resolve a thread
+       share reopen <url-or-slug> <id>   open a resolved thread again
        share login [app-url]             approve a new token in the browser, save it
        share logout                      revoke this machine's token
        share whoami                      the account of the saved token
@@ -67,6 +77,13 @@ publish and set options:
       --message <text>      version message (shown by \`share log\`)
 A new share is --org and listed unless you say otherwise. A republish (-e)
 without these flags keeps the share's visibility and listing.
+comment options:
+  -m <text>                 the comment (\`-m -\` reads it from stdin); for the
+                            other commands -m is --meta
+      --file <path>         a file of the share (same as a file URL)
+      --quote <text>        the text of the file that the thread is about
+      --reply <id>          the thread to reply to (ids: \`share comments\`)
+      --all                 comments: resolved threads too
 token options:
       --scope <scope>       read:<collection> or write:<collection>, a trailing *
                             matches any rest (write:metareview/*), or read:org
@@ -92,6 +109,9 @@ examples:
   share --collection metareview/pr-85416 --meta pr=85416 --title "Run 1" ./out
                                    publish into a collection with metadata
   share api 'shares?collection=metareview/pr-85416&meta.pr=85416'
+  share comments report-a3f2b      open threads, with their ids
+  share comment report-a3f2b --reply c41d0... -m 'Fixed in v3'
+  share resolve report-a3f2b c41d0...
 
 Viewers need a @metabase.com Google login (a --private share: yours); URLs
 are safe to paste anywhere.
@@ -110,7 +130,7 @@ stderr line too, at most once a day (also when stderr is not a terminal).
 
 const COMMANDS = new Set([
   'login', 'logout', 'whoami', 'rm', 'collection', 'ls', 'cat', 'download', 'views', 'log', 'public',
-  'set', 'api', 'local', 'help', 'version', 'token', 'update',
+  'set', 'api', 'local', 'help', 'version', 'token', 'update', 'comments', 'comment', 'resolve', 'reopen',
 ])
 
 // commands that run also when the server says this CLI is too old
@@ -140,6 +160,12 @@ export interface Opts {
   days?: number
   check: boolean
   updateVersion?: string
+  // share comments, share comment
+  all: boolean
+  file?: string
+  quote?: string
+  reply?: string
+  body?: string
 }
 
 export interface Io {
@@ -154,8 +180,15 @@ export interface Io {
 }
 
 export function parseArgs(argv: string[]): { opts: Opts; args: string[] } {
-  const opts: Opts = { json: false, edit: false, exact: false, noCollection: false, meta: {}, service: false, scopes: [], check: false }
+  const opts: Opts = { json: false, edit: false, exact: false, noCollection: false, meta: {}, service: false, scopes: [], check: false, all: false }
   const args: string[] = []
+  // -m values: the comment of `share comment`, key=value metadata elsewhere
+  const ms: string[] = []
+  const meta = (kv: string) => {
+    const j = kv.indexOf('=')
+    if (j < 1) throw new UsageError('usage: --meta key=value')
+    opts.meta[kv.slice(0, j)] = kv.slice(j + 1)
+  }
   const value = (i: number, flag: string) => {
     const v = argv[i + 1]
     if (v === undefined) throw new UsageError(`${flag} needs a value`)
@@ -206,17 +239,24 @@ export function parseArgs(argv: string[]): { opts: Opts; args: string[] } {
         opts.days = n
         break
       }
-      case '-m': case '--meta': {
-        const kv = value(i++, a)
-        const j = kv.indexOf('=')
-        if (j < 1) throw new UsageError('usage: --meta key=value')
-        opts.meta[kv.slice(0, j)] = kv.slice(j + 1)
-        break
-      }
+      case '-m': ms.push(value(i++, a)); break
+      case '--meta': meta(value(i++, a)); break
+      case '--all': opts.all = true; break
+      case '--file': opts.file = value(i++, a); break
+      case '--quote': opts.quote = value(i++, a); break
+      case '--reply': opts.reply = value(i++, a); break
       default:
         if (a.startsWith('-') && a.length > 1) throw new UsageError(`unknown option ${a} (share -h)`)
         args.push(a)
     }
+  }
+  if (args[0] === 'comment') {
+    if (ms.length > 1) throw new UsageError('share comment: give -m once')
+    // --message is the long form here
+    opts.body = ms[0] ?? opts.message
+    delete opts.message
+  } else {
+    ms.forEach(meta)
   }
   if (opts.noCollection && opts.collection !== undefined) throw new UsageError('-c and --no-collection together: give one')
   return { opts, args }
@@ -344,6 +384,9 @@ async function run(ctx: Ctx, cmd: string, a: string[]) {
       return
     }
     case 'update': return update(ctx)
+    case 'comments': return comments(ctx, a)
+    case 'comment': return comment(ctx, a)
+    case 'resolve': case 'reopen': return resolve(ctx, cmd, a)
     case 'logout': return logout(ctx)
     case 'whoami': {
       const w = await ctx.api.json<WhoAmI>('GET', '/_api/whoami')
@@ -465,6 +508,84 @@ async function run(ctx: Ctx, cmd: string, a: string[]) {
       return
     }
   }
+}
+
+// The share and file that a comment command names: "<slug>[@<n>][/<file>]"
+// of a slug or a pasted URL. --file names the file too.
+export function commentTarget(arg: string, file?: string): { slug: string; version?: number; path?: string } {
+  const d = deslug(arg)
+  const i = d.indexOf('/')
+  const m = /^(.+)@(\d+)$/.exec(i < 0 ? d : d.slice(0, i))
+  const slug = m ? m[1] : i < 0 ? d : d.slice(0, i)
+  const path = (file ?? (i < 0 ? '' : d.slice(i + 1))).replace(/^(\.?\/)+/, '')
+  return { slug, ...(m && { version: Number(m[2]) }), ...(path && { path }) }
+}
+
+const when = (t: number) => new Date(t).toISOString().replace('T', ' ').slice(0, 16)
+const indent = (text: string, pad: string) => text.split('\n').map((l) => (pad + l).trimEnd())
+
+// One thread for people: a head line, the quoted text, the comment, then
+// each reply under its own head line.
+export function threadText(t: CommentThread): string {
+  const lines = [[
+    t.id, t.resolvedAt ? `resolved by ${t.resolvedBy}` : 'open', t.path || '(whole share)', `v${t.version}`, t.author, when(t.createdAt),
+  ].join('  ')]
+  if (t.anchor) lines.push(...indent(t.anchor.exact, '  > '))
+  lines.push(...indent(t.deleted ? '(deleted)' : t.body, '  '))
+  for (const r of t.replies) {
+    lines.push(`  ${r.id}  ${r.author}  ${when(r.createdAt)}`, ...indent(r.body, '    '))
+  }
+  return lines.join('\n')
+}
+
+const commentsUrl = (slug: string, id?: string) => `/_api/shares/${enc(slug)}/comments${id ? `/${enc(id)}` : ''}`
+
+// share comments <url-or-slug>[/file] [--file <path>] [--all]
+async function comments(ctx: Ctx, a: string[]) {
+  const { slug, path } = commentTarget(need(a[0], 'share comments <url-or-slug>[/file] [--file <path>] [--all]'), ctx.opts.file)
+  const q = new URLSearchParams()
+  if (!ctx.opts.all) q.set('open', '1')
+  if (path) q.set('path', path)
+  const threads = await ctx.api.json<CommentThread[]>('GET', `${commentsUrl(slug)}${q.size ? `?${q}` : ''}`)
+  if (!threads.length && !ctx.opts.json) ctx.note(ctx.opts.all ? 'no comments' : 'no open comments (--all shows resolved ones)')
+  else ctx.say(threads.map(threadText).join('\n\n'))
+  ctx.emit(threads)
+}
+
+// share comment <url-or-slug>[/file] -m <text> [--file <path>] [--quote <text>] [--reply <id>]
+async function comment(ctx: Ctx, a: string[]) {
+  const { opts } = ctx
+  const usage = 'share comment <url-or-slug>[/file] -m <text> [--file <path>] [--quote <text>] | --reply <id> -m <text>'
+  const { slug, version, path } = commentTarget(need(a[0], usage), opts.file)
+  if (opts.body === undefined) throw new UsageError(`usage: ${usage}`)
+  if (opts.reply !== undefined && (opts.file !== undefined || opts.quote !== undefined)) {
+    throw new UsageError('share comment --reply: a reply goes to its thread; leave out --file and --quote')
+  }
+  if (opts.quote !== undefined && !path) throw new UsageError('share comment --quote: name the file (--file <path>, or a file URL)')
+  const body = opts.body === '-' ? new TextDecoder().decode(await ctx.io.stdin()).trim() : opts.body
+  if (!body.trim()) throw new UsageError('share comment: the comment is empty')
+  const req: CommentCreate = opts.reply !== undefined
+    ? { body, parent: opts.reply }
+    : {
+        body,
+        ...(path && { path }),
+        ...(version !== undefined && { version }),
+        ...(opts.quote !== undefined && { anchor: { exact: opts.quote } }),
+      }
+  const c = await ctx.api.json<Comment>('POST', commentsUrl(slug), { json: req })
+  ctx.say(c.parent ? `replied to ${c.parent}: ${c.id}` : `started thread ${c.id}${c.path ? ` on ${c.path}` : ''}`)
+  ctx.emit(c)
+}
+
+// share resolve|reopen <url-or-slug> <id>
+async function resolve(ctx: Ctx, cmd: string, a: string[]) {
+  const usage = `share ${cmd} <url-or-slug> <id>`
+  const { slug } = commentTarget(need(a[0], usage))
+  const id = need(a[1], usage)
+  const u: CommentUpdate = { resolved: cmd === 'resolve' }
+  const c = await ctx.api.json<Comment>('POST', commentsUrl(slug, id), { json: u })
+  ctx.say(`${cmd === 'resolve' ? 'resolved' : 'reopened'} ${c.id}`)
+  ctx.emit(c)
 }
 
 // CLI tokens: your own, or (admin, --service) service tokens

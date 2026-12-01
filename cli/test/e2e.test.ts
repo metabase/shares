@@ -235,6 +235,49 @@ describe('share CLI against wrangler dev', () => {
     await share(['rm', p.slug])
   })
 
+  it('comments on a share: threads, replies, resolve and reopen, for a person and a service token', async () => {
+    mkdirSync(join(dir, 'doc'), { recursive: true })
+    writeFileSync(join(dir, 'doc/index.md'), '# Plan\n\nShip it on Friday.\n')
+    writeFileSync(join(dir, 'doc/data.csv'), 'a,b\n1,2\n')
+    const p = JSON.parse((await share(['--json', '-c', 'bots/comments', 'doc'])).stdout)
+    expect((await share(['comments', p.url])).stderr).toBe('no open comments (--all shows resolved ones)\n')
+
+    const whole = JSON.parse((await share(['comment', p.url, '-m', 'Looks good', '--json'])).stdout)
+    expect(whole).toMatchObject({ share: p.slug, path: '', version: 1, parent: null, author: USER, body: 'Looks good', anchor: null })
+    const quoted = await share(['comment', `${p.url}index.md`, '--quote', 'on Friday', '-m', '-'], { stdin: 'Which Friday?\n' })
+    expect(quoted.stdout).toMatch(/^started thread c[0-9a-f]{16} on index\.md\n$/)
+    const id = quoted.stdout.split(' ')[2]
+
+    // an agent with a service token reads the threads, publishes a version, replies and resolves
+    const admin = { SHARES_TOKEN: ADMIN_TOKEN, SHARES_URL: BASE }
+    const t = JSON.parse((await share(['token', 'create', 'e2e-commenter', '--scope', 'write:bots/*', '--json'], { env: admin })).stdout)
+    const bot = { SHARES_TOKEN: t.token, SHARES_URL: BASE }
+    const open = JSON.parse((await share(['comments', p.slug, '--file', 'index.md', '--json'], { env: bot })).stdout)
+    expect(open).toMatchObject([{ id, path: 'index.md', anchor: { exact: 'on Friday' }, body: 'Which Friday?', replies: [] }])
+    writeFileSync(join(dir, 'doc/index.md'), '# Plan\n\nShip it on Friday, December 4.\n')
+    expect(JSON.parse((await share(['--json', '-e', 'doc', p.slug], { env: bot })).stdout)).toMatchObject({ version: 2 })
+    const reply = await share(['comment', p.slug, '--reply', id, '-m', 'December 4, see v2'], { env: bot })
+    expect(reply.stdout).toMatch(new RegExp(`^replied to ${id}: c[0-9a-f]{16}\n$`))
+    expect((await share(['resolve', p.slug, id], { env: bot })).stdout).toBe(`resolved ${id}\n`)
+
+    const left = await share(['comments', p.slug])
+    expect(left.stdout).toMatch(new RegExp(`^${whole.id}  open  \\(whole share\\)  v1  ${USER}  [-0-9]{10} [:0-9]{5}\n  Looks good\n$`))
+    const all = await share(['comments', p.slug, '--all'])
+    expect(all.stdout).toContain(`${id}  resolved by agent:e2e-commenter  index.md  v1  ${USER}`)
+    expect(all.stdout).toMatch(/ {2}> on Friday\n {2}Which Friday\?\n {2}c[0-9a-f]{16} {2}agent:e2e-commenter .*\n {4}December 4, see v2\n/)
+    expect(JSON.parse((await share(['comments', p.slug, '--all', '--json'])).stdout)[1].replies[0]).toMatchObject({ version: 2, parent: id })
+
+    expect(JSON.parse((await share(['reopen', p.url, id, '--json'])).stdout)).toMatchObject({ id, resolvedAt: null })
+    expect(JSON.parse((await share(['comments', p.slug, '--json'])).stdout)).toHaveLength(2)
+
+    const noFile = await share(['comment', p.slug, '--file', 'nope.md', '-m', 'x', '--json'])
+    expect(noFile.code).toBe(1)
+    expect(JSON.parse(noFile.stdout)).toMatchObject({ status: 400 })
+    expect(JSON.parse((await share(['resolve', p.slug, 'c0000000000000000', '--json'])).stdout)).toMatchObject({ status: 404 })
+    await share(['token', 'revoke', t.id, '--service'], { env: admin })
+    await share(['rm', p.slug])
+  })
+
   it('refuses --private with --public, and warns on -x --private', async () => {
     const both = await share(['--private', '--public', 'x.md'])
     expect(both.code).toBe(2)
