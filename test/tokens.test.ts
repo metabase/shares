@@ -131,9 +131,19 @@ describe('token page', () => {
     expect(await (await fetchWorker('/_install.sh')).text()).toContain(`APP_URL="${ORIGIN}"`)
   })
 
-  it('shows the install.sh line on the token page', async () => {
+  it('serves install.ps1 with the app origin as the login URL', async () => {
+    for (const path of ['/install.ps1', '/_install.ps1']) {
+      const ps1 = await (await onApp(path)).text()
+      expect(ps1).toMatch(/^# Install the `share` CLI on Windows/)
+      expect(ps1).toContain(`$AppUrl = '${APP}'`)
+    }
+    expect(await (await fetchWorker('/_install.ps1')).text()).toContain(`$AppUrl = '${ORIGIN}'`)
+  })
+
+  it('shows the install.sh and install.ps1 lines on the token page', async () => {
     const html = await (await onApp('/_token', { headers: { ...NAV, cookie: await appCookie('page@metabase.com') } })).text()
     expect(html).toContain(`curl -fsSL ${APP}/install.sh | sh`)
+    expect(html).toContain(`irm ${APP}/install.ps1 | iex`)
   })
 
   it('tells the caller who the token belongs to', async () => {

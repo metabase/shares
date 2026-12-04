@@ -16,6 +16,7 @@ User HTML runs only on the content host, never on the origin that holds tokens, 
 
 ```sh
 curl -fsSL https://app.shares.metabase.fyi/install.sh | sh   # binary to ~/.local/bin/share
+                                                             # Windows (PowerShell): irm https://app.shares.metabase.fyi/install.ps1 | iex
 share login                                                  # approve in the browser
 share report.md                                              # prints the link
 share --private notes.md                                     # a link only you can open
@@ -183,7 +184,7 @@ Layout:
 | `src/web/`, `src/render/` | web app pages; file renderers (md, csv, json, code) |
 | `src/client/` | browser scripts as text (`*.js.txt`): the comment drawer of rendered pages and of raw HTML files, the panel in its frame, the anchor search |
 | `src/api-types.ts` | HTTP API types, shared with the CLI |
-| `cli/` | the TypeScript `share` CLI, `install.sh`, `build.ts` (bun binaries) |
+| `cli/` | the TypeScript `share` CLI, `install.sh`, `install.ps1` (Windows), `build.ts` (bun binaries) |
 | `bin/share` | the bash CLI of mb-shares, still served at `/_cli` |
 | `migrations/` | D1 schema |
 | `skill/SKILL.md` | the Claude Code skill |
@@ -196,7 +197,7 @@ account, through the GitHub environment `production`. Worker secrets:
 `bun x wrangler secret put <NAME> --env metabase` (`SESSION_SECRET`, `GOOGLE_CLIENT_SECRET`).
 
 CLI releases (`.github/workflows/release.yml`) put the CLI binaries and `SHA256SUMS` on a GitHub
-release `cli-v<semver>`, which install.sh downloads. After the deploy of a push to `main`, CI
+release `cli-v<semver>`, which install.sh and install.ps1 download. After the deploy of a push to `main`, CI
 releases the CLI when `cli/`, `src/api-types.ts` or `bun.lock` changed since the newest
 `cli-v<x.y.z>` tag. The new version is that tag plus a patch bump. For a minor or major bump, put
 a line `cli: minor` or `cli: major` in the pull request body or the commit message. A hand-pushed
