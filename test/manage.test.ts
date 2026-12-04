@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { env } from 'cloudflare:workers'
-import { sha256Hex } from '../src/store/d1r2'
+import { D1R2Store, sha256Hex } from '../src/store/d1r2'
 import { changedSpan, lineDiff, hunks } from '../src/web/diff'
 import { shortSlug } from '../src/web/serve'
 import { ADMIN, ORIGIN, api, browse, fetchWorker, sessionCookie, slug, userToken } from './helpers'
@@ -95,16 +95,16 @@ describe('line diff', () => {
 })
 
 describe('app nav', () => {
-  it('marks the current page, has no Collections item and shows Activity to the admin only', async () => {
+  it('marks the current page, has no Collections item and shows Activity to every member', async () => {
     const member = (await text('/_token', OTHER)).body
     expect(member).toContain('<a href="/_token" class="on" aria-current="page">Install</a>')
     expect(member).toContain('<a href="/">Shares</a>')
     expect(member).not.toContain('Collections</a>')
-    expect(member).not.toContain('Activity')
+    expect(member).toContain('<a href="/_stats">Activity</a>')
     expect(member).toContain('<select data-thm')
-    const admin = (await text('/_stats', ADMIN)).body
-    expect(admin).toContain('<a href="/_stats" class="on" aria-current="page">Activity</a>')
-    expect(admin).toContain('<a href="/">Shares</a>')
+    const stats = (await text('/_stats', OTHER)).body
+    expect(stats).toContain('<a href="/_stats" class="on" aria-current="page">Activity</a>')
+    expect(stats).toContain('<a href="/">Shares</a>')
   })
 
   it('titles the list "My shares" for a member and gives the admin a Mine / Everyone toggle that keeps the search', async () => {
@@ -487,16 +487,6 @@ describe('web app', () => {
     expect((await text(`/_s/${top}`, ADMIN)).body).not.toContain('You lose edit access.')
   })
 
-  it('shows the audit log on the stats page to the admin', async () => {
-    const t = await userToken(OWNER)
-    const top = slug('aud')
-    await commit(top, { 'a.md': 'a' }, t)
-    await submit(top, { action: 'transfer', to: OTHER })
-    const s = await text('/_stats', ADMIN)
-    expect(s.body).toContain('share.transfer')
-    expect((await text('/_stats', OWNER)).status).toBe(403)
-  })
-
   it('lets the admin create, list and revoke service tokens on the token page', async () => {
     const name = slug('bot').toLowerCase()
     expect((await formAt('/_token', { action: 'service-create', name, scopes: 'write:x/*' }, OWNER)).status).toBe(403)
@@ -619,5 +609,67 @@ describe('share access', () => {
     const top = slug('uv')
     await commit(top, { 'a.md': 'a' }, t)
     expect((await text(`/_s/${top}`)).body).not.toContain('name="private"')
+  })
+})
+
+describe('activity page', () => {
+  const store = new D1R2Store(env)
+  const person = (name: string) => `${name}-${Date.now().toString(36)}@metabase.com`
+
+  it('counts live org and public shares per owner, without private shares, self-views and own comments', async () => {
+    const owner = person('act-owner')
+    const [v1, v2] = [person('act-v1'), person('act-v2')]
+    const t = await userToken(owner)
+    await userToken(v1)
+    await userToken(v2)
+    const org = slug('act-org')
+    const priv = slug('act-priv')
+    await commit(org, { 'a.md': 'a' }, t)
+    await commit(org, { 'a.md': 'a2', 'b.md': 'b' }, t)
+    await commit(priv, { 'p.md': 'p' }, t, { visibility: 'private' })
+    await store.recordView(org, v1)
+    await store.recordView(org, v2)
+    await store.recordView(org, owner)
+    await store.recordView(priv, v1)
+    await store.addComment(org, { body: 'nice' }, v1)
+    await store.addComment(org, { body: 'thanks' }, owner)
+    await store.addComment(priv, { body: 'hidden' }, v2)
+    const before = Date.now()
+    const a = await store.activity()
+    expect(a.owners.find((r) => r.owner === owner)).toEqual({
+      owner, shares: 1, files: 2, pushes: 2, views: 2, viewers: 2, comments: 1,
+    })
+    expect((await store.activity(before + 8 * 86_400_000)).totals.publishers).toBe(0)
+    expect(a.totals.publishers).toBeGreaterThan(0)
+  })
+
+  it('leaves out an owner whose shares are all private', async () => {
+    const owner = person('act-hidden')
+    await commit(slug('act-hp'), { 'a.md': 'a' }, await userToken(owner), { visibility: 'private' })
+    expect((await store.activity()).owners.some((r) => r.owner === owner)).toBe(false)
+  })
+
+  it('orders the rows by the metric of ?m=, views first by default, for any member', async () => {
+    const viewed = person('act-viewed')
+    const many = person('act-many')
+    const viewer = person('act-viewer')
+    await userToken(viewer)
+    const top = slug('act-v')
+    await commit(top, { 'a.md': 'a' }, await userToken(viewed))
+    await store.recordView(top, viewer)
+    const tm = await userToken(many)
+    await commit(slug('act-m1'), { 'a.md': 'a' }, tm)
+    await commit(slug('act-m2'), { 'a.md': 'a' }, tm)
+    const order = (body: string) => body.indexOf(viewed.split('@')[0]) < body.indexOf(many.split('@')[0])
+
+    const byViews = await text('/_stats', OTHER)
+    expect(byViews.status).toBe(200)
+    expect(byViews.body).toContain('<a href="/_stats?m=views" class="on" aria-current="true">Views</a>')
+    expect(order(byViews.body)).toBe(true)
+    const byShares = (await text('/_stats?m=shares', OTHER)).body
+    expect(byShares).toContain('<a href="/_stats?m=shares" class="on" aria-current="true">Shares</a>')
+    expect(order(byShares)).toBe(false)
+    expect((await text('/_stats?m=nope', OTHER)).body).toContain('<a href="/_stats?m=views" class="on" aria-current="true">Views</a>')
+    expect(byViews.body).not.toContain('Audit log')
   })
 })

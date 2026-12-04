@@ -79,7 +79,7 @@ export async function sharePage(url: URL, env: Env, store: ShareStore, email: st
     action: self, base: contentBase(url, env), slug, live: share.version, files: man?.files.map((f) => f.path) ?? [],
     email, remove: manage ? 'any' : 'own',
   })
-  return page(title, `${STYLE}${COMMENT_STYLE}<div class="app sh">${nav(email, env, 'shares')}${q.has('moved') ? movedNotice(share.collection) : ''}${q.has('published') ? publishedNotice(q.get('published'), content) : ''}
+  return page(title, `${STYLE}${COMMENT_STYLE}<div class="app sh">${nav(email, 'shares')}${q.has('moved') ? movedNotice(share.collection) : ''}${q.has('published') ? publishedNotice(q.get('published'), content) : ''}
 <div class="top"><div><div class="ttl"><h1 title="${esc(title)}">${esc(title)}</h1>${
   share.visibility === 'private' ? privateTag : ''}</div>
 <p class="slugline">${slugLine(slug, share.collection)}</p>

@@ -29,6 +29,26 @@ export interface AuditEntry {
   share: string | null
 }
 
+// the numbers of one owner on the activity page. Only live shares that
+// are not private count. views and viewers leave out the owner's own
+// views; comments leave out the owner's own comments and deleted ones.
+export interface OwnerActivity {
+  owner: string
+  shares: number
+  files: number // files of the live versions
+  pushes: number // complete versions
+  views: number
+  viewers: number // distinct people who viewed
+  comments: number
+}
+
+export interface Activity {
+  owners: OwnerActivity[]
+  // viewers: distinct people across all owners; publishers: distinct
+  // people who published a version in the last 7 days
+  totals: { shares: number; views: number; viewers: number; publishers: number }
+}
+
 import type {
   Comment, CommentCreate, CommentThread, Collection, CollectionUpdate, ImportRequest, ImportResponse, ShareAttrs, ShareInfo, ShareManifest, VersionInfo, Visibility,
 } from '../api-types'
@@ -192,6 +212,9 @@ export interface QueryStore {
   deleteComment(slug: string, id: string, by: string): Promise<void>
   // open threads per slug, for lists; slugs without one are left out
   openThreads(slugs: string[]): Promise<Map<string, number>>
+
+  // numbers per owner for the activity page, most views first
+  activity(now?: number): Promise<Activity>
 }
 
 // the files that the content host renders at /<slug>/, first match wins

@@ -37,6 +37,5 @@ describe('an admin from ADMIN_EMAILS', () => {
     const token = await userToken('ann@metabase.com')
     expect((await (await api('GET', '/_api/whoami', { token })).json<WhoAmI>()).admin).toBe(false)
     expect((await api('GET', '/_api/tokens?kind=service', { token })).status).toBe(403)
-    expect((await browse('/_stats', 'ann@metabase.com')).status).toBe(403)
   })
 })

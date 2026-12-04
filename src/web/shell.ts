@@ -2,8 +2,6 @@
 // install, activity): one stylesheet, the nav, and the time cell. Share
 // content pages do not use it and keep the 42rem prose column of page().
 
-import type { Env } from '../env'
-import { isAdmin } from '../env'
 import { ago, esc } from '../render/page'
 
 // Owner hues per theme: 7 hues, each 4.5:1 or more on the theme background
@@ -272,10 +270,9 @@ export type NavPage = 'shares' | 'install' | 'activity' | null
 
 // The nav of every app page. The theme select at its end replaces the
 // floating select of page(); its script fills in the stored theme.
-export function nav(email: string, env: Env, current: NavPage) {
+export function nav(email: string, current: NavPage) {
   const items: [NavPage, string, string][] = [
-    ['shares', '/', 'Shares'], ['install', '/_token', 'Install']]
-  if (isAdmin(env, email)) items.push(['activity', '/_stats', 'Activity'])
+    ['shares', '/', 'Shares'], ['install', '/_token', 'Install'], ['activity', '/_stats', 'Activity']]
   const links = items.map(([k, href, label]) =>
     `<a href="${href}"${k === current ? ' class="on" aria-current="page"' : ''}>${label}</a>`).join('')
   const themes = ['auto', 'light', 'dark', 'tokyo', 'nord']

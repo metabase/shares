@@ -15,7 +15,7 @@ import { COMMENT_LIMITS } from '../api-types'
 import type { CommentAnchor, ImportRequest, ImportResponse } from '../api-types'
 import type {
   Access, AuditEntry, Comment, CommentCreate, CommentThread, Collection, CollectionUpdate, CommitFile, Manifest, QueryStore, ShareAttrs, ShareFilter, ShareInfo,
-  ShareManifest, ShareStore, ShareSummary, VersionInfo, ViewLog, Visibility,
+  OwnerActivity, ShareManifest, ShareStore, ShareSummary, VersionInfo, ViewLog, Visibility,
 } from './types'
 
 const SHA = /^[0-9a-f]{64}$/
@@ -911,5 +911,40 @@ export class D1R2Store implements ShareStore, QueryStore {
         AND (c.deleted_at IS NULL OR EXISTS (SELECT 1 FROM comments r WHERE r.parent = c.id AND r.deleted_at IS NULL))
       GROUP BY c.share`).bind(JSON.stringify(slugs)).all<{ share: string; n: number }>()
     return new Map(results.map((r) => [r.share, r.n]))
+  }
+
+  async activity(now = Date.now()) {
+    const live = `WITH s AS (SELECT slug, owner, current_version FROM shares
+      WHERE current_version IS NOT NULL AND visibility != 'private')`
+    const [owners, totals] = await this.db.batch([
+      this.db.prepare(`${live},
+        base AS (SELECT s.owner, count(*) AS shares, sum(v.file_count) AS files FROM s
+          JOIN versions v ON v.share = s.slug AND v.version = s.current_version GROUP BY s.owner),
+        p AS (SELECT s.owner, count(*) AS pushes FROM s JOIN versions v ON v.share = s.slug
+          WHERE v.state = 'complete' GROUP BY s.owner),
+        w AS (SELECT s.owner, sum(w.n) AS views, count(DISTINCT w.email) AS viewers FROM s
+          JOIN views w ON w.share = s.slug WHERE w.email != s.owner GROUP BY s.owner),
+        c AS (SELECT s.owner, count(*) AS comments FROM s JOIN comments c ON c.share = s.slug
+          WHERE c.author != s.owner AND c.deleted_at IS NULL GROUP BY s.owner)
+        SELECT base.owner, base.shares, base.files, coalesce(p.pushes, 0) AS pushes, coalesce(w.views, 0) AS views,
+          coalesce(w.viewers, 0) AS viewers, coalesce(c.comments, 0) AS comments
+        FROM base LEFT JOIN p USING (owner) LEFT JOIN w USING (owner) LEFT JOIN c USING (owner)
+        ORDER BY views DESC, base.shares DESC, base.owner`),
+      this.db.prepare(`${live}
+        SELECT (SELECT count(DISTINCT w.email) FROM s JOIN views w ON w.share = s.slug WHERE w.email != s.owner) AS viewers,
+          (SELECT count(DISTINCT v.created_by) FROM s JOIN versions v ON v.share = s.slug
+            WHERE v.state = 'complete' AND v.created_at >= ?1) AS publishers`).bind(now - 7 * 86_400_000),
+    ])
+    const rows = owners.results as OwnerActivity[]
+    const t = totals.results[0] as { viewers: number; publishers: number }
+    return {
+      owners: rows,
+      totals: {
+        shares: rows.reduce((a, r) => a + r.shares, 0),
+        views: rows.reduce((a, r) => a + r.views, 0),
+        viewers: t.viewers,
+        publishers: t.publishers,
+      },
+    }
   }
 }
