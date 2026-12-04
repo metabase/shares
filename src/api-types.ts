@@ -1,7 +1,7 @@
 // HTTP API of the Worker, for clients (the TS CLI). No imports: the
 // CLI imports this file without the Worker's runtime types.
 //
-// Every endpoint but /_cli, /_skill, /_install.sh and /_device/* takes
+// Every endpoint but /_cli, /_skill, /_install.sh, /_install.ps1 and /_device/* takes
 // `Authorization: Bearer <token>`. A missing, bad, expired or revoked token
 // gives 401 "unauthorized". Bodies are text unless noted. Errors are
 // text with a trailing newline: 400 (reserved path, bad slug, empty
@@ -22,6 +22,9 @@ export interface ApiEndpoints {
   // install script of the TS `share` binary (`curl -fsSL <app>/install.sh | sh`).
   // /install.sh on the app host, /_install.sh on every host.
   'GET /_install.sh': { response: string }
+  // the same for Windows PowerShell (`irm <app>/install.ps1 | iex`).
+  // /install.ps1 on the app host, /_install.ps1 on every host.
+  'GET /_install.ps1': { response: string }
   // without prefix: slugs of your shares (admin: all but the private and
   // unlisted shares of others), sorted.
   // with ?prefix=<slug>/ or <slug>/<dir>/: full paths of the files under it.

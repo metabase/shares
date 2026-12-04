@@ -1,8 +1,8 @@
 import { mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { loadConfig, parseConfig, updateConfig } from '../config'
+import { loadConfig, loginConfigPath, parseConfig, updateConfig } from '../config'
 import { collect, defaultName, deslug, localCopy, mirror } from '../files'
 import type { CommentThread } from '../../src/api-types'
 import { commentTarget, HELP, type Io, loginBase, main, parseArgs, setAttrs, threadText } from '../main'
@@ -307,6 +307,12 @@ describe('config', () => {
     writeFileSync(join(home, '.config/mb-shares/env'), 'BASE_URL=https://old/\nUPLOAD_TOKEN=t\n')
     const c = loadConfig({ HOME: home })
     expect(c).toMatchObject({ baseUrl: 'https://old', token: 't', path: join(home, '.config/mb-shares/env'), legacy: true })
+  })
+
+  it('saves the login token under the user profile when HOME is not set', () => {
+    expect(loginConfigPath({})).toBe(join(homedir(), '.config/shares/config'))
+    expect(loginConfigPath({ HOME: '/h' })).toBe(join('/h', '.config/shares/config'))
+    expect(loginConfigPath({ HOME: '/h', SHARE_CONF: '/c' })).toBe('/c')
   })
 
   it('logs in at the default app, not the BASE_URL of the old mb-shares env file', () => {

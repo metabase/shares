@@ -117,7 +117,9 @@ ${rows.length ? `<div class="scroll"><table class="tl"><tr><th>Agent and scopes<
 export async function tokenPage(url: URL, env: Env, email: string,
   created?: { token: string; name: string; service?: boolean }, error?: string) {
   const { app, content } = origins(url, env)
-  const install = `curl -fsSL ${app}/${hostKind(url, env) === 'app' ? 'install.sh' : '_install.sh'} | sh && share login`
+  const script = (name: string) => `${app}/${hostKind(url, env) === 'app' ? name : `_${name}`}`
+  const install = `curl -fsSL ${script('install.sh')} | sh && share login`
+  const installWindows = `irm ${script('install.ps1')} | iex; share login`
   const skill = `mkdir -p ~/.claude/skills/mb-shares && curl -fsS ${app}/_skill -o ~/.claude/skills/mb-shares/SKILL.md`
   const rows = (await listTokens(env, email)).map((t) => {
     const live = !t.revoked_at && !(t.expires_at && t.expires_at <= Date.now())
@@ -145,6 +147,8 @@ ${error ? `<div class="box err"><h2>Not created</h2><p>${esc(error)}</p></div>` 
 <h2><span class="k">1</span>Install the <code>share</code> CLI and log in</h2>
 <p>Installs to <code>~/.local/bin</code> (macOS, Linux). <code>share login</code> opens this site to approve a new token.</p>
 ${codeBlock(install)}
+<p>Windows, in PowerShell: installs to <code>%LOCALAPPDATA%\Programs\share</code> and adds it to your PATH.</p>
+${codeBlock(installWindows)}
 </div>
 <div class="step">
 <h2><span class="k">2</span>Install the Claude Code skill <small>(optional)</small></h2>

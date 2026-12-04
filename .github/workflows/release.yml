@@ -1,6 +1,7 @@
-# Release of the `share` CLI: the four standalone binaries + SHA256SUMS on a
-# GitHub release cli-v<version>. install.sh (served by the worker at
-# /install.sh) downloads them from releases/latest.
+# Release of the `share` CLI: the standalone binaries (macOS, Linux, Windows)
+# + SHA256SUMS on a GitHub release cli-v<version>. install.sh and install.ps1
+# (served by the worker at /install.sh and /install.ps1) download them from
+# releases/latest.
 #
 # Two ways in:
 # - Automatic: ci.yml calls this workflow after the deploy of a push to main.
@@ -14,7 +15,7 @@
 # - By hand: push a tag cli-v<version> (cli-v0.1.0). A tag with a "-"
 #   (cli-v0.2.0-rc.1) makes a prerelease, which install.sh skips.
 #
-# Built on macOS: bun cross-compiles all four targets from there (from Linux
+# Built on macOS: bun cross-compiles all targets from there (from Linux
 # arm64, the darwin targets fail to build).
 name: release
 

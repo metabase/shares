@@ -9,6 +9,7 @@ import { serviceApi } from './api/service'
 import { tokensApi } from './api/tokens'
 import CLI_SH from '../bin/share' // text module (wrangler.toml rules)
 import INSTALL_SH from '../cli/install.sh'
+import INSTALL_PS1 from '../cli/install.ps1'
 import { approvePath, deviceApi, formPost } from './web/tokens'
 import { serve } from './web/serve'
 import { managePost } from './web/manage'
@@ -45,11 +46,23 @@ async function apiRoutes(req: Request, url: URL, env: Env, store: ShareStore) {
   return await tokensApi(req, url, env, who) ?? cli(req, url, env, store, who.email)
 }
 
-// install.sh with the origin that served it as the default app URL, so
-// `share login` after the install talks to the same deploy
-const installScript = (url: URL, env: Env) =>
-  new Response(INSTALL_SH.replaceAll('__APP_URL__', appBase(url, env) || url.origin),
-    { headers: { 'content-type': 'text/x-shellscript; charset=utf-8' } })
+// install.sh (macOS, Linux) and install.ps1 (Windows) with the origin that
+// served them as the default app URL, so `share login` after the install
+// talks to the same deploy
+const INSTALL_SCRIPTS: Record<string, [string, string]> = {
+  'install.sh': [INSTALL_SH, 'text/x-shellscript; charset=utf-8'],
+  'install.ps1': [INSTALL_PS1, 'text/plain; charset=utf-8'],
+}
+const installScript = (name: string, url: URL, env: Env) => {
+  const [text, type] = INSTALL_SCRIPTS[name]
+  return new Response(text.replaceAll('__APP_URL__', appBase(url, env) || url.origin), { headers: { 'content-type': type } })
+}
+// the install script name of /<name> (prefix '/', app host only) or
+// /_<name> (prefix '/_', every host); null: no install script
+const installName = (path: string, prefix: '/' | '/_') => {
+  const name = path.startsWith(prefix) ? path.slice(prefix.length) : ''
+  return Object.hasOwn(INSTALL_SCRIPTS, name) ? name : null
+}
 
 // Requests that need no bearer token and no session: the CLI scripts and
 // skill (the repo is public; `share login` needs the CLI first), and
@@ -58,7 +71,8 @@ async function open(req: Request, url: URL, env: Env): Promise<Response | null> 
   if (req.method === 'GET' && !env.PUBLIC) {
     if (url.pathname === '/_cli') return new Response(CLI_SH)
     if (url.pathname === '/_skill') return skillResponse()
-    if (url.pathname === '/_install.sh') return installScript(url, env)
+    const name = installName(url.pathname, '/_')
+    if (name) return installScript(name, url, env)
   }
   return deviceApi(req, url, env)
 }
@@ -272,7 +286,8 @@ async function appRoutes(req: Request, env: Env, ctx?: ExecutionContext): Promis
 
   const pub = await open(req, url, env)
   if (pub) return pub
-  if (url.pathname === '/install.sh' && req.method === 'GET' && !env.PUBLIC) return installScript(url, env)
+  const install = req.method === 'GET' && !env.PUBLIC && installName(url.pathname, '/')
+  if (install) return installScript(install, url, env)
   if (isFormPost(req, url, env)) return form(req, url, env, await sessionEmail(req, env, COOKIE.app))
   if (isUpload(req, url, env)) return upload(req, url, env, store, await sessionEmail(req, env, COOKIE.app))
   if (isApi(req, url)) return api(req, url, env, store, ctx)
