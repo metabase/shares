@@ -3,7 +3,7 @@ import type { Env } from '../env'
 import { isAdmin } from '../env'
 import { ago, esc, notFound, page } from '../render/page'
 import { render } from '../render/files'
-import { INDEX_PAGES, baseSlug, canRead, isQueryStore, pinned, type ShareStore, type ShareSummary } from '../store'
+import { INDEX_PAGES, baseSlug, canRead, isQueryStore, pinned, type OwnerActivity, type ShareStore, type ShareSummary } from '../store'
 import type { Collection, ShareInfo } from '../api-types'
 import { appBase, contentBase, hostKind } from '../origins'
 import { approvePage, tokenPage } from './tokens'
@@ -240,7 +240,7 @@ export async function serve(url: URL, email: string | null, env: Env, store: Sha
   #pv pre{margin:0;padding:0;background:none;min-width:0;width:auto;left:0;transform:none;
     max-width:none;font-size:.75rem;line-height:1.4;white-space:pre-wrap;overflow:hidden}
 </style>
-${STYLE}<div class="app">${nav(email!, env, 'shares')}
+${STYLE}<div class="app">${nav(email!, 'shares')}
 <div class="hd"><h1>${title}</h1>${filter}${scope}${up}</div>${colHead}
 <form method="get" action="/">${admin ? '' : viewerAdmin ? '<input type="hidden" name="mine" value="">' : ''}${
   onlyCols ? '<input type="hidden" name="view" value="collections">' : ''}
@@ -321,29 +321,9 @@ pvPump()
 </script>`, { vsrc: JSON.stringify([sorted, cols]), poll: false })
   }
 
-  // /_stats (admin): shares + files per owner from the cached _man/ list,
-  // pushes from the _pushes counter (counted since it was added)
-  if (key === '_stats') {
-    if (!isAdmin(env, email)) return new Response('forbidden', { status: 403 })
-    const pushes = await store.pushes()
-    const by = new Map<string, { shares: number; files: number; pushes: number }>()
-    const row = (o: string) => by.get(o) || by.set(o, { shares: 0, files: 0, pushes: pushes[o] || 0 }).get(o)!
-    for (const s of (await store.shares()).values()) {
-      const b = row(s.o || env.ADMIN_EMAIL)
-      b.shares++; b.files += s.n
-    }
-    Object.keys(pushes).forEach(row)
-    const rows = [...by].sort((a, b) => b[1].shares - a[1].shares)
-    const bar = (n: number, max: number) => '█'.repeat(n && Math.max(1, Math.round(n / max * 30)))
-    const maxS = Math.max(1, ...rows.map(([, b]) => b.shares))
-    const maxP = Math.max(1, ...rows.map(([, b]) => b.pushes))
-    return page('Activity', `${STYLE}<div class="app">${nav(email, env, 'activity')}<h1>Activity</h1>
-<div class="scroll"><table class="auto"><tr><th>Owner</th><th class="r">Shares</th><th></th><th class="r">Files</th><th class="r">Pushes</th><th></th></tr>${rows.map(([o, b]) =>
-  `<tr><td>${person(o)}</td><td class="r">${b.shares}</td><td>${bar(b.shares, maxS)}</td>
-<td class="r">${b.files}</td><td class="r">${b.pushes}</td><td>${bar(b.pushes, maxP)}</td></tr>`).join('')}</table></div>
-<p><small>Pushes are counted since the counter was added.</small></p>${await auditTable(store)}</div>`,
-    { poll: false })
-  }
+  // /_stats: numbers per owner for every signed-in user; ?m= picks the
+  // metric that orders the rows and draws the bar
+  if (key === '_stats') return activityPage(url, env, store, email!)
 
   // /_token: personal CLI token + setup, derived from the signed-in session
   if (key === '_token') return tokenPage(url, env, email!)
@@ -449,13 +429,56 @@ pvPump()
   return notFound()
 }
 
-// newest audit rows (admin stats page); empty on stores without a log
-async function auditTable(store: ShareStore) {
-  if (!store.audit) return ''
-  const rows = (await store.audit(100)).map((a) => `<tr><td class="t">${when(a.at)}</td>
-<td class="o">${person(a.actor, true)}</td><td><span class="tag">${esc(a.action)}</span></td><td class="s mono">${a.share
-    ? `<a href="/_s/${encodeURIComponent(a.share)}">${esc(a.share)}</a>` : ''}</td></tr>`)
-  return `<h2>Audit log</h2>${rows.length
-    ? `<div class="scroll"><table class="lst"><thead><tr><th>When</th><th>Actor</th><th>Action</th><th>Share</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`
-    : '<p class="sub">No rows yet.</p>'}`
+const METRICS = {
+  views: 'Views', viewers: 'Viewers', shares: 'Shares', files: 'Files', pushes: 'Pushes', comments: 'Comments',
+} as const
+type Metric = keyof typeof METRICS
+
+// The activity page. Private shares and the owner's own views and
+// comments do not count (see QueryStore.activity). The KV store has
+// only shares, files and pushes.
+async function activityPage(url: URL, env: Env, store: ShareStore, email: string) {
+  let rows: Partial<OwnerActivity>[]
+  let totals = ''
+  let metrics: Metric[]
+  if (isQueryStore(store)) {
+    const a = await store.activity()
+    rows = a.owners
+    metrics = Object.keys(METRICS) as Metric[]
+    const n = (v: number, one: string, many = `${one}s`) => `<span><b>${v}</b> ${v === 1 ? one : many}</span>`
+    totals = `<p class="sub tot">${n(a.totals.shares, 'share')}${n(a.totals.views, 'view')}${
+      n(a.totals.viewers, 'viewer')}${n(a.totals.publishers, 'person published in the last 7 days', 'people published in the last 7 days')}</p>`
+  } else {
+    const pushes = await store.pushes()
+    const by = new Map<string, Partial<OwnerActivity>>()
+    const row = (o: string) => by.get(o) || by.set(o, { owner: o, shares: 0, files: 0, pushes: pushes[o] || 0 }).get(o)!
+    for (const s of (await store.shares()).values()) {
+      const b = row(s.o || env.ADMIN_EMAIL)
+      b.shares!++; b.files! += s.n
+    }
+    Object.keys(pushes).forEach(row)
+    rows = [...by.values()]
+    metrics = ['shares', 'files', 'pushes']
+  }
+  const asked = url.searchParams.get('m') as Metric
+  const m = metrics.includes(asked) ? asked : metrics[0]
+  const val = (r: Partial<OwnerActivity>, k: Metric) => r[k] ?? 0
+  rows.sort((a, b) => val(b, m) - val(a, m) || (a.owner! < b.owner! ? -1 : 1))
+  const max = Math.max(1, ...rows.map((r) => val(r, m)))
+  const bar = (v: number) => '█'.repeat(v && Math.max(1, Math.round(v / max * 30)))
+  const rest = metrics.filter((k) => k !== m)
+  const seg = metrics.map((k) => `<a href="/_stats?m=${k}"${k === m ? ' class="on" aria-current="true"' : ''}>${METRICS[k]}</a>`).join('')
+  return page('Activity', `${STYLE}<style>
+  .tot{display:flex;flex-wrap:wrap;gap:.25rem 1.1rem}
+  .tot b{color:var(--fg);font-variant-numeric:tabular-nums}
+  .app td.bar{color:var(--link);white-space:nowrap}
+</style><div class="app">${nav(email, 'activity')}
+<div class="hd"><h1>Activity</h1><div class="scope" role="group" aria-label="Metric">${seg}</div></div>${totals}
+<div class="scroll"><table class="auto"><tr><th>Owner</th><th class="r">${METRICS[m]}</th><th></th>${
+  rest.map((k) => `<th class="r"><a href="/_stats?m=${k}">${METRICS[k]}</a></th>`).join('')}</tr>${rows.map((r) =>
+  `<tr><td>${person(r.owner!)}</td><td class="r">${val(r, m)}</td><td class="bar">${bar(val(r, m))}</td>${
+    rest.map((k) => `<td class="r">${val(r, k)}</td>`).join('')}</tr>`).join('')}</table></div>
+<p><small>${isQueryStore(store)
+  ? 'Private shares do not count, and owners\' own views and comments do not count. Reloads of a share within 30 minutes count as one view.'
+  : 'Pushes are counted since the counter was added.'}</small></p></div>`, { poll: false })
 }

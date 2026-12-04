@@ -140,7 +140,7 @@ ${codeBlock(`mkdir -p ~/.config/shares && (umask 077; printf 'BASE_URL=%s\\nCONT
 </div>`
     : ''
   return page('Install', `${STYLE}
-<div class="app tk">${nav(email, env, 'install')}
+<div class="app tk">${nav(email, 'install')}
 <h1>Install</h1>
 <p class="sub">Publish files from your terminal or from Claude Code.</p>
 ${error ? `<div class="box err"><h2>Not created</h2><p>${esc(error)}</p></div>` : ''}${shown}<div class="step">
@@ -171,14 +171,14 @@ ${isAdmin(env, email) ? await serviceSection(env) : ''}
 export async function approvePage(url: URL, env: Env, email: string) {
   const code = url.searchParams.get('code') || ''
   if (!code) {
-    return page('Share login', `${STYLE}<div class="app tk">${nav(email, env, null)}<h1>Share login</h1>
+    return page('Share login', `${STYLE}<div class="app tk">${nav(email, null)}<h1>Share login</h1>
 <p class="sub">Enter the code that <code>share login</code> printed.</p>
 <form method="get" class="row"><input name="code" placeholder="XXXX-XXXX" autofocus><button class="pri">Next</button></form></div>`, { poll: false })
   }
   const d = await deviceByUserCode(env, code)
   if (!d) return message('Code unknown or expired', 'Run <code>share login</code> again.', 404)
   if (d.approved_by || d.denied) return message('Already done', 'This request was approved or denied before.')
-  return page('Share login', `${STYLE}<div class="app tk">${nav(email, env, null)}<h1>Share login</h1>
+  return page('Share login', `${STYLE}<div class="app tk">${nav(email, null)}<h1>Share login</h1>
 <p class="sub">A <code>share</code> CLI asks for a token named <code>${esc(d.name)}</code> for <code>${esc(email)}</code>,
 ${when(d.created_at)}. Approve only if your terminal shows this code:</p>
 <div class="code">${esc(formatUserCode(d.user_code))}</div>
