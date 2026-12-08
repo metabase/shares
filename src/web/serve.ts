@@ -3,7 +3,7 @@ import type { Env } from '../env'
 import { isAdmin } from '../env'
 import { ago, esc, notFound, page } from '../render/page'
 import { render } from '../render/files'
-import { INDEX_PAGES, canRead, isQueryStore, pinned, type ShareStore, type ShareSummary } from '../store'
+import { INDEX_PAGES, baseSlug, canRead, isQueryStore, pinned, type OwnerActivity, type ShareStore, type ShareSummary } from '../store'
 import type { Collection, ShareInfo } from '../api-types'
 import { appBase, contentBase, hostKind } from '../origins'
 import { approvePage, tokenPage } from './tokens'
@@ -53,9 +53,33 @@ export function infoLink(url: URL, env: Env, store: ShareStore, top: string, fra
   return `${appBase(url, env)}/_s/${encodeURIComponent(pin?.slug ?? top)}${pin ? `?v=${pin.version}` : ''}`
 }
 
+// The comment panel of a share for its rendered pages, as a URL that ends
+// ready for the `f` parameter. Only for a signed-in reader of a share with
+// comments (D1+R2 store) on the content host, and not in a frame. On one
+// combined host the panel would be same-origin with share HTML: no panel
+// there, the share page is the place to comment. A pinned top
+// "<slug>@<n>" gives its version to the panel; else the panel takes the
+// live one.
+export function panelLink(url: URL, env: Env, store: ShareStore, top: string, email: string | null, framed: boolean) {
+  if (env.PUBLIC || framed || !email || !isQueryStore(store) || hostKind(url, env) !== 'content') return undefined
+  const pin = pinned(top)
+  return `${appBase(url, env)}/_c/${encodeURIComponent(pin?.slug ?? top)}?${pin ? `v=${pin.version}&` : ''}`
+}
+
+// Comments on the raw HTML files of a share are off when the share has
+// the metadata key `comments` with the value "off" (`share set <slug>
+// --meta comments=off`), and for one request with `?comments=0`.
+async function rawComments(url: URL, store: ShareStore, top: string) {
+  if (url.searchParams.get('comments') === '0' || !isQueryStore(store)) return false
+  const meta = (await store.share(baseSlug(top)))?.meta
+  return !!meta && meta.comments !== 'off' && meta.comments !== false
+}
+
 // framed: the request is a frame navigation (sec-fetch-dest iframe)
+// opened: the request is a top-level document navigation of a browser
+// head: the request is a HEAD request
 export async function serve(url: URL, email: string | null, env: Env, store: ShareStore, accept: string | null,
-  framed = false): Promise<Response> {
+  framed = false, opened = false, head = false): Promise<Response> {
   const key = decodeURIComponent(url.pathname.slice(1))
   // share links on the listing go to the content host; '' on a single host
   const content = contentBase(url, env)
@@ -122,15 +146,18 @@ export async function serve(url: URL, email: string | null, env: Env, store: Sha
     // its page in the app. A store without that page (KV) links to the
     // share on the content host.
     const indexes = query ? await query.indexPages(sorted.map(([p]) => p)) : new Map<string, string>()
+    const threads = query ? await query.openThreads(sorted.map(([p]) => p)) : new Map<string, number>()
     const info = (p: string) => query ? `/_s/${encodeURIComponent(p)}` : `${content}/${esc(p)}/`
-    const open = (p: string) => indexes.has(p) ? `${content}/${esc(p)}/` : info(p)
+    const openHref = (p: string) => indexes.has(p) ? `${content}/${esc(p)}/` : info(p)
     // the name cell: the title, else the slug; the full slug is the hover
     // title. Outside a collection view, a share in a collection shows the
     // collection as a chip that links to its view.
     const nameCell = (p: string, s: ShareSummary) => {
       const label = s.title ? esc(s.title) : esc(c ? shortSlug(p, c) : p)
       const chip = s.c && !c ? `<a class="cc" href="/?c=${encodeURIComponent(s.c)}" title="Collection ${esc(s.c)}">${esc(s.c)}</a>` : ''
-      return `<td class="s"><div class="nm"><a class="ti${s.title ? '' : ' sl'}" href="${open(p)}" title="${esc(p)}">${label}</a>${chip}${
+      const n = threads.get(p)
+      const open = n ? `<a class="oc" href="${info(p)}#comments" title="${n} open comment thread${n === 1 ? '' : 's'}">${ICON.comment}${n}</a>` : ''
+      return `<td class="s"><div class="nm"><a class="ti${s.title ? '' : ' sl'}" href="${openHref(p)}" title="${esc(p)}">${label}</a>${chip}${open}${
         s.vis === 'public' ? '<span class="pub" title="opens without login">public</span>' : s.vis === 'private' ? privateTag : ''}</div></td>`
     }
     const shareRow = ([p, s]: [string, ShareSummary]) =>
@@ -186,6 +213,9 @@ export async function serve(url: URL, email: string | null, env: Env, store: Sha
   .lst .cc{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.7rem;color:var(--muted);
     border:1px solid var(--border);border-radius:5px;padding:0 .35em;overflow-wrap:anywhere;min-width:0}
   .lst div.nm a.cc:hover{color:var(--link);border-color:var(--link)}
+  .lst .oc{display:inline-flex;align-items:center;gap:.2rem;font-size:.75rem;color:var(--muted);font-variant-numeric:tabular-nums}
+  .lst .oc svg{width:13px;height:13px}
+  .lst div.nm a.oc:hover{color:var(--link)}
   .lst td.n a{color:inherit;text-decoration:none}
   /* phone: the name, owner, time and copy link fit without a side scroll */
   @media (max-width:40rem){.lst .n,.lst .v{display:none}.app .lst td.s{min-width:0}}
@@ -210,7 +240,7 @@ export async function serve(url: URL, email: string | null, env: Env, store: Sha
   #pv pre{margin:0;padding:0;background:none;min-width:0;width:auto;left:0;transform:none;
     max-width:none;font-size:.75rem;line-height:1.4;white-space:pre-wrap;overflow:hidden}
 </style>
-${STYLE}<div class="app">${nav(email!, env, 'shares')}
+${STYLE}<div class="app">${nav(email!, 'shares')}
 <div class="hd"><h1>${title}</h1>${filter}${scope}${up}</div>${colHead}
 <form method="get" action="/">${admin ? '' : viewerAdmin ? '<input type="hidden" name="mine" value="">' : ''}${
   onlyCols ? '<input type="hidden" name="view" value="collections">' : ''}
@@ -291,29 +321,9 @@ pvPump()
 </script>`, { vsrc: JSON.stringify([sorted, cols]), poll: false })
   }
 
-  // /_stats (admin): shares + files per owner from the cached _man/ list,
-  // pushes from the _pushes counter (counted since it was added)
-  if (key === '_stats') {
-    if (!isAdmin(env, email)) return new Response('forbidden', { status: 403 })
-    const pushes = await store.pushes()
-    const by = new Map<string, { shares: number; files: number; pushes: number }>()
-    const row = (o: string) => by.get(o) || by.set(o, { shares: 0, files: 0, pushes: pushes[o] || 0 }).get(o)!
-    for (const s of (await store.shares()).values()) {
-      const b = row(s.o || env.ADMIN_EMAIL)
-      b.shares++; b.files += s.n
-    }
-    Object.keys(pushes).forEach(row)
-    const rows = [...by].sort((a, b) => b[1].shares - a[1].shares)
-    const bar = (n: number, max: number) => '█'.repeat(n && Math.max(1, Math.round(n / max * 30)))
-    const maxS = Math.max(1, ...rows.map(([, b]) => b.shares))
-    const maxP = Math.max(1, ...rows.map(([, b]) => b.pushes))
-    return page('Activity', `${STYLE}<div class="app">${nav(email, env, 'activity')}<h1>Activity</h1>
-<div class="scroll"><table class="auto"><tr><th>Owner</th><th class="r">Shares</th><th></th><th class="r">Files</th><th class="r">Pushes</th><th></th></tr>${rows.map(([o, b]) =>
-  `<tr><td>${person(o)}</td><td class="r">${b.shares}</td><td>${bar(b.shares, maxS)}</td>
-<td class="r">${b.files}</td><td class="r">${b.pushes}</td><td>${bar(b.pushes, maxP)}</td></tr>`).join('')}</table></div>
-<p><small>Pushes are counted since the counter was added.</small></p>${await auditTable(store)}</div>`,
-    { poll: false })
-  }
+  // /_stats: numbers per owner for every signed-in user; ?m= picks the
+  // metric that orders the rows and draws the bar
+  if (key === '_stats') return activityPage(url, env, store, email!)
 
   // /_token: personal CLI token + setup, derived from the signed-in session
   if (key === '_token') return tokenPage(url, env, email!)
@@ -367,11 +377,25 @@ pvPump()
     })
   }
 
+  // HEAD of a file, or of a directory with an index page: the fingerprint
+  // of the file in `etag`, with no file read and no render. The
+  // auto-refresh poll of rendered pages asks this every 15 s per open tab.
+  if (head) {
+    for (const cand of key.endsWith('/') ? INDEX_PAGES.map((n) => key + n) : [key]) {
+      const tag = await store.fingerprint(cand)
+      if (tag) return new Response(null, { headers: { etag: `"${tag}"`, 'cache-control': 'private, no-cache' } })
+    }
+  }
+
   const info = infoLink(url, env, store, key.split('/')[0], framed)
+  const panel = access ? panelLink(url, env, store, key.split('/')[0], email, framed) : undefined
+  // a raw HTML file gets the comment client only on a document navigation:
+  // a fetch() of the file by script of a share gets its bytes
+  const raw = panel && opened ? () => rawComments(url, store, key.split('/')[0]) : undefined
 
   if (key.endsWith('/')) {
     for (const cand of INDEX_PAGES.map((n) => key + n)) {
-      const hit = await render(cand, env, store, accept, info)
+      const hit = await render(cand, env, store, accept, info, panel, raw)
       if (hit) return hit
     }
     const names = await store.filesUnder(key)
@@ -385,7 +409,7 @@ pvPump()
 <p><a href="/${esc(key)}_zip">download all (.zip)</a></p>`, { slug: !env.PUBLIC && key.split('/')[0], info })
   }
 
-  const hit = await render(key, env, store, accept, info)
+  const hit = await render(key, env, store, accept, info, panel, raw)
   if (hit) return hit
 
   // /name -> /name/ when the share exists. Manifest get only, no lazy heal:
@@ -405,13 +429,56 @@ pvPump()
   return notFound()
 }
 
-// newest audit rows (admin stats page); empty on stores without a log
-async function auditTable(store: ShareStore) {
-  if (!store.audit) return ''
-  const rows = (await store.audit(100)).map((a) => `<tr><td class="t">${when(a.at)}</td>
-<td class="o">${person(a.actor, true)}</td><td><span class="tag">${esc(a.action)}</span></td><td class="s mono">${a.share
-    ? `<a href="/_s/${encodeURIComponent(a.share)}">${esc(a.share)}</a>` : ''}</td></tr>`)
-  return `<h2>Audit log</h2>${rows.length
-    ? `<div class="scroll"><table class="lst"><thead><tr><th>When</th><th>Actor</th><th>Action</th><th>Share</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`
-    : '<p class="sub">No rows yet.</p>'}`
+const METRICS = {
+  views: 'Views', viewers: 'Viewers', shares: 'Shares', files: 'Files', pushes: 'Pushes', comments: 'Comments',
+} as const
+type Metric = keyof typeof METRICS
+
+// The activity page. Private shares and the owner's own views and
+// comments do not count (see QueryStore.activity). The KV store has
+// only shares, files and pushes.
+async function activityPage(url: URL, env: Env, store: ShareStore, email: string) {
+  let rows: Partial<OwnerActivity>[]
+  let totals = ''
+  let metrics: Metric[]
+  if (isQueryStore(store)) {
+    const a = await store.activity()
+    rows = a.owners
+    metrics = Object.keys(METRICS) as Metric[]
+    const n = (v: number, one: string, many = `${one}s`) => `<span><b>${v}</b> ${v === 1 ? one : many}</span>`
+    totals = `<p class="sub tot">${n(a.totals.shares, 'share')}${n(a.totals.views, 'view')}${
+      n(a.totals.viewers, 'viewer')}${n(a.totals.publishers, 'person published in the last 7 days', 'people published in the last 7 days')}</p>`
+  } else {
+    const pushes = await store.pushes()
+    const by = new Map<string, Partial<OwnerActivity>>()
+    const row = (o: string) => by.get(o) || by.set(o, { owner: o, shares: 0, files: 0, pushes: pushes[o] || 0 }).get(o)!
+    for (const s of (await store.shares()).values()) {
+      const b = row(s.o || env.ADMIN_EMAIL)
+      b.shares!++; b.files! += s.n
+    }
+    Object.keys(pushes).forEach(row)
+    rows = [...by.values()]
+    metrics = ['shares', 'files', 'pushes']
+  }
+  const asked = url.searchParams.get('m') as Metric
+  const m = metrics.includes(asked) ? asked : metrics[0]
+  const val = (r: Partial<OwnerActivity>, k: Metric) => r[k] ?? 0
+  rows.sort((a, b) => val(b, m) - val(a, m) || (a.owner! < b.owner! ? -1 : 1))
+  const max = Math.max(1, ...rows.map((r) => val(r, m)))
+  const bar = (v: number) => '█'.repeat(v && Math.max(1, Math.round(v / max * 30)))
+  const rest = metrics.filter((k) => k !== m)
+  const seg = metrics.map((k) => `<a href="/_stats?m=${k}"${k === m ? ' class="on" aria-current="true"' : ''}>${METRICS[k]}</a>`).join('')
+  return page('Activity', `${STYLE}<style>
+  .tot{display:flex;flex-wrap:wrap;gap:.25rem 1.1rem}
+  .tot b{color:var(--fg);font-variant-numeric:tabular-nums}
+  .app td.bar{color:var(--link);white-space:nowrap}
+</style><div class="app">${nav(email, 'activity')}
+<div class="hd"><h1>Activity</h1><div class="scope" role="group" aria-label="Metric">${seg}</div></div>${totals}
+<div class="scroll"><table class="auto"><tr><th>Owner</th><th class="r">${METRICS[m]}</th><th></th>${
+  rest.map((k) => `<th class="r"><a href="/_stats?m=${k}">${METRICS[k]}</a></th>`).join('')}</tr>${rows.map((r) =>
+  `<tr><td>${person(r.owner!)}</td><td class="r">${val(r, m)}</td><td class="bar">${bar(val(r, m))}</td>${
+    rest.map((k) => `<td class="r">${val(r, k)}</td>`).join('')}</tr>`).join('')}</table></div>
+<p><small>${isQueryStore(store)
+  ? 'Private shares do not count, and owners\' own views and comments do not count. Reloads of a share within 30 minutes count as one view.'
+  : 'Pushes are counted since the counter was added.'}</small></p></div>`, { poll: false })
 }

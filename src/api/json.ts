@@ -1,10 +1,11 @@
 // JSON query API under /_api/ (bearer token): collections, share
-// attributes, versions and manifests. Shapes: api-types.ts.
+// attributes, versions, manifests and comments. Shapes: api-types.ts.
 
 import type { Env } from '../env'
 import { isAdmin } from '../env'
 import { canRead, isQueryStore, StoreError } from '../store'
 import type { ShareAttrs, ShareStore } from '../store'
+import { commentsApi } from './comments'
 
 const error = (status: number, message: string) => Response.json({ error: message }, { status })
 
@@ -60,11 +61,16 @@ export async function jsonApi(req: Request, url: URL, key: string, env: Env, sto
 
     if (kind === 'shares') {
       const [slug, sub, ...extra] = rest
-      if (extra.length || slug.startsWith('_')) return error(404, 'not found')
+      const comments = sub === 'comments' && extra.length <= 1
+      if ((extra.length && !comments) || slug.startsWith('_')) return error(404, 'not found')
       // admin has no read exemption: a private share of another owner is
       // a slug without a share
       const share = await store.share(slug)
       if (!share || !canRead(share, who)) return error(404, 'not found')
+      if (comments) {
+        return await commentsApi(req, url, store, slug, extra[0],
+          { author: who, write: true, deleteAny: share.owner === who || admin })
+      }
       if (sub === undefined && req.method === 'POST') {
         if (share.owner !== who && !admin) return error(403, `owned by ${share.owner}`)
         const attrs = await body<ShareAttrs>(req)

@@ -1,0 +1,118 @@
+// Finds the text of a comment anchor in the text of a page. Plain script
+// functions with no DOM: the content page script includes this file, and
+// the unit tests load it in Node.
+
+// Text with each run of white space as one space. map[i] is the index in
+// `text` of character i of the result; map[length] is text.length.
+function cmNorm(text) {
+  var out = '', map = [], space = false
+  for (var i = 0; i < text.length; i++) {
+    var c = text[i]
+    if (c === ' ' || c === '\n' || c === '\t' || c === '\r' || c === ' ' || c === '\f') {
+      if (!space) { out += ' '; map.push(i) }
+      space = true
+    } else {
+      out += c; map.push(i)
+      space = false
+    }
+  }
+  map.push(text.length)
+  return { s: out, map: map }
+}
+
+// The number of equal characters at the end of a and b (fromEnd), or at
+// their start.
+function cmCommon(a, b, fromEnd) {
+  var n = 0, max = Math.min(a.length, b.length)
+  while (n < max && (fromEnd ? a[a.length - 1 - n] === b[b.length - 1 - n] : a[n] === b[n])) n++
+  return n
+}
+
+// The best approximate match of pat in s[lo, hi): the smallest edit
+// distance that is not more than max, and of equal ones the start nearest
+// to `near`. Returns {start, end, dist} or null. Cost: (hi - lo) * pat.length.
+function cmApprox(s, lo, hi, pat, max, near) {
+  var m = pat.length
+  var D = new Int32Array(m + 1), S = new Int32Array(m + 1)
+  for (var i = 0; i <= m; i++) { D[i] = i; S[i] = lo }
+  var best = null
+  for (var j = lo; j < hi; j++) {
+    var c = s[j]
+    var diagD = D[0], diagS = S[0]
+    D[0] = 0; S[0] = j + 1
+    for (i = 1; i <= m; i++) {
+      var d = diagD + (pat[i - 1] === c ? 0 : 1), st = diagS
+      // a character of pat with no match in the text
+      if (D[i - 1] + 1 < d) { d = D[i - 1] + 1; st = S[i - 1] }
+      diagD = D[i]; diagS = S[i]
+      // a character of the text with no match in pat
+      if (diagD + 1 < d) { d = diagD + 1; st = diagS }
+      D[i] = d; S[i] = st
+    }
+    if (D[m] > max || S[m] > j) continue
+    if (!best || D[m] < best.dist
+      || (D[m] === best.dist && near >= 0 && Math.abs(S[m] - near) < Math.abs(best.start - near))) {
+      best = { start: S[m], end: j + 1, dist: D[m] }
+    }
+  }
+  return best
+}
+
+// The most edits for a pattern of n characters. Short text gets less
+// room: a few edits make it match unrelated words.
+function cmMaxEdits(n) { return Math.floor(n * (n < 16 ? 0.2 : 0.3)) }
+
+var CM_PART = 128 // an approximate search uses at most this much of each end of long text
+var CM_BUDGET = 2e7 // character comparisons of one approximate search
+
+// Where anchor {exact, prefix?, suffix?, start?} is in `text`.
+// {state: 'exact' | 'fuzzy', start, end} as offsets in `text`, or null.
+//   exact: the text is there; of several places, the one whose text
+//     before and after is most like prefix and suffix, then the one
+//     nearest to anchor.start
+//   fuzzy: text with a few edits, the nearest to anchor.start
+function cmLocate(text, anchor) {
+  var n = cmNorm(text)
+  var pat = cmNorm(String(anchor.exact || '')).s.trim()
+  if (!pat) return null
+  var near = -1
+  if (typeof anchor.start === 'number' && anchor.start >= 0) {
+    // the offset is in `text`: the first normal index at or after it
+    var a = 0, b = n.map.length - 1
+    while (a < b) { var mid = (a + b) >> 1; if (n.map[mid] < anchor.start) a = mid + 1; else b = mid }
+    near = a
+  }
+  var out = function (state, s, e) { return { state: state, start: n.map[s], end: n.map[e - 1] + 1 } }
+
+  var pre = cmNorm(String(anchor.prefix || '')).s, suf = cmNorm(String(anchor.suffix || '')).s
+  var best = -1, bestCtx = -1, bestFar = 0, count = 0
+  for (var at = n.s.indexOf(pat); at !== -1 && count < 500; at = n.s.indexOf(pat, at + 1), count++) {
+    var ctx = cmCommon(n.s.slice(Math.max(0, at - pre.length), at), pre, true)
+      + cmCommon(n.s.slice(at + pat.length, at + pat.length + suf.length), suf, false)
+    var far = near < 0 ? 0 : Math.abs(at - near)
+    if (best < 0 || ctx > bestCtx || (ctx === bestCtx && far < bestFar)) { best = at; bestCtx = ctx; bestFar = far }
+  }
+  if (best >= 0) return out('exact', best, best + pat.length)
+
+  if (pat.length < 8) return null
+  var span = function (len, from, to) {
+    // all of [from, to) when the budget allows it, else the part around `near`
+    var room = Math.floor(CM_BUDGET / len)
+    if (to - from <= room) return [from, to]
+    var lo = Math.max(from, Math.min((near < 0 ? from : near) - (room >> 1), to - room))
+    return [lo, lo + room]
+  }
+  if (pat.length <= CM_PART * 2) {
+    var w = span(pat.length, 0, n.s.length)
+    var hit = cmApprox(n.s, w[0], w[1], pat, cmMaxEdits(pat.length), near)
+    return hit ? out('fuzzy', hit.start, hit.end) : null
+  }
+  // long text: find its first and its last part
+  var head = pat.slice(0, CM_PART), tail = pat.slice(-CM_PART)
+  var hw = span(CM_PART, 0, n.s.length)
+  var h = cmApprox(n.s, hw[0], hw[1], head, cmMaxEdits(CM_PART), near)
+  if (!h) return null
+  var from = h.end, to = Math.min(n.s.length, h.start + Math.ceil(pat.length * 1.5) + CM_PART)
+  var t = cmApprox(n.s, from, to, tail, cmMaxEdits(CM_PART), h.start + pat.length - CM_PART)
+  return t ? out('fuzzy', h.start, t.end) : null
+}

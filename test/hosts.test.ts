@@ -280,7 +280,7 @@ describe('app host', () => {
     const top = slug('inf')
     await publish(top, { 'index.md': '# i', 'a.json': '{}', 'b.csv': 'x\n1', 'c.py': 'x = 1' })
     const cookie = await contentCookie('pat@metabase.com')
-    const bar = `<div id="tbar"><a id="info" href="${APP}/_s/${top}" title="files, versions and details of this share">info</a><button id="cpall"`
+    const bar = `<div id="tbar"><a id="info" href="${APP}/_s/${top}" title="files, versions and details of this share">info</a><button id="cmb" title="comments on this file" aria-expanded="false" aria-controls="cmd">comments</button><button id="cpall"`
     for (const path of [`/${top}/`, `/${top}/index.md`, `/${top}/a.json`, `/${top}/b.csv`, `/${top}/c.py`]) {
       expect(await (await onContent(path, { headers: { ...NAV, cookie } })).text(), path).toContain(bar)
     }
@@ -291,11 +291,63 @@ describe('app host', () => {
     expect(pin).toContain(`<a id="info" href="${APP}/_s/${top}?v=1"`)
   })
 
+  it('answers a HEAD request for a file with its fingerprint and no body', async () => {
+    const top = slug('fp')
+    await publish(top, { 'index.md': '# one', 'a.csv': 'x\n1' })
+    const cookie = await contentCookie('pat@metabase.com')
+    const head = async (path: string) => {
+      const r = await onContent(path, { method: 'HEAD', headers: { cookie, accept: '*/*' } })
+      expect(await r.text(), path).toBe('')
+      return r.headers.get('etag')
+    }
+    const first = await head(`/${top}/index.md`)
+    expect(first).toMatch(/^"[0-9a-f]{64}"$/)
+    // the directory answers for its index page
+    expect(await head(`/${top}/`)).toBe(first)
+    const csv = await head(`/${top}/a.csv`)
+    expect(csv).not.toBe(first)
+
+    await publish(top, { 'index.md': '# two', 'a.csv': 'x\n1' })
+    expect(await head(`/${top}/index.md`)).not.toBe(first)
+    expect(await head(`/${top}/a.csv`)).toBe(csv)
+    expect(await head(`/${top}@1/index.md`)).toBe(first)
+
+    const missing = await onContent(`/${top}/none.md`, { method: 'HEAD', headers: { cookie } })
+    expect(missing.headers.get('etag')).toBeNull()
+    const anon = await onContent(`/${top}/index.md`, { method: 'HEAD' })
+    expect(anon.status).toBe(302)
+    expect(anon.headers.get('etag')).toBeNull()
+  })
+
+  it('gives rendered file pages a poll that compares the fingerprint of the file', async () => {
+    const top = slug('pl')
+    await publish(top, { 'index.md': '# i', 'a.json': '{}', 'b.csv': 'x\n1', 'c.py': 'x = 1', 'd.html': '<p>d</p>', 'e.txt': 'e' })
+    const cookie = await contentCookie('pat@metabase.com')
+    for (const [path, file] of [['', 'index.md'], ['index.md', 'index.md'], ['a.json', 'a.json'], ['b.csv', 'b.csv'], ['c.py', 'c.py']]) {
+      const html = await (await onContent(`/${top}/${path}`, { headers: { ...NAV, cookie } })).text()
+      const etag = (await onContent(`/${top}/${file}`, { method: 'HEAD', headers: { cookie } })).headers.get('etag')
+      expect(html, path).toContain("fetch(location.href, { method: 'HEAD', cache: 'no-store' })")
+      expect(html, path).toContain(`m[1] !== ${etag} && !window.__cmDraft`)
+    }
+    // the directory listing is HTML for every Accept: it compares its own content
+    const multi = slug('pl')
+    await publish(multi, { 'a.md': 'a', 'b.md': 'b' })
+    const listing = await (await onContent(`/${multi}/`, { headers: { ...NAV, cookie } })).text()
+    expect(listing).not.toContain("method: 'HEAD'")
+    expect(listing).toContain('name="v" content="([^"]+)"')
+    // a raw HTML file has no page shell and no poll
+    const raw = await (await onContent(`/${top}/d.html`, { headers: { ...NAV, cookie } })).text()
+    expect(raw).not.toContain('location.reload')
+  })
+
   it('serves user HTML as published, with no info button', async () => {
     const top = slug('uh')
     await publish(top, { 'index.html': '<p>mine</p>' })
-    const r = await onContent(`/${top}/`, { headers: { ...NAV, cookie: await contentCookie('pat@metabase.com') } })
-    expect(await r.text()).toBe('<p>mine</p>')
+    const cookie = await contentCookie('pat@metabase.com')
+    // a page that a reader opens: the bytes, then only the script element of the comment client
+    const r = await onContent(`/${top}/`, { headers: { ...NAV, cookie } })
+    expect(await r.text()).toMatch(/^<p>mine<\/p><script async src="\/_comments\.js\?v=[0-9a-z]+" data-panel="[^"<>]*"><\/script>$/)
+    expect(await (await onContent(`/${top}/index.html`, { headers: { cookie } })).text()).toBe('<p>mine</p>')
   })
 
   it('starts the index frame closed on the share page when the share opens on its index page', async () => {

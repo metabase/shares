@@ -1,0 +1,102 @@
+// The comment drawer of a raw HTML file of a share. The content host adds
+// one script element for this client to the document; the page is the
+// work of the share author, so the client must not disturb it:
+//   - the button, the drawer and the Comment control are in a closed shadow
+//     root of one element after <body>, with no size in the layout
+//   - no global names: all of it runs in one function
+//   - its script element, the last child of <body>, goes away when the
+//     client starts, so the children of <body> are those of the author
+//   - no styles for the page. The only rules outside the shadow root are
+//     ::highlight() rules for the highlight names of this client.
+// It runs after comments-core.js.txt, in the same function.
+
+var me = document.currentScript
+if (me && me.dataset.panel && window.top === window && document.body && document.documentElement.attachShadow) (function () {
+  var panel = me.dataset.panel
+  me.remove()
+  var host = document.createElement('div')
+  var root = host.attachShadow({ mode: 'closed' })
+  root.innerHTML = '<style>'
+    + ':host{all:initial!important;display:block!important;position:fixed!important;top:0!important;left:0!important;'
+    + 'width:0!important;height:0!important;z-index:2147483647!important}'
+    + '.w{--bg:#fff;--fg:#1f2328;--muted:#59636e;--link:#0969da;--border:#d1d9e0;--btn:#f6f8fa;'
+    + 'font:13px/1.4 -apple-system,system-ui,sans-serif;color:var(--fg);color-scheme:light}'
+    + '@media (prefers-color-scheme:dark){.w{--bg:#0d1117;--fg:#e6edf3;--muted:#9198a1;--link:#4493f8;--border:#3d444d;'
+    + '--btn:#161b22;color-scheme:dark}}'
+    + '*{box-sizing:border-box}[hidden]{display:none!important}'
+    + 'button{font:inherit;font-size:12px;color:var(--muted);background:var(--btn);border:1px solid var(--border);'
+    + 'border-radius:6px;padding:2px 8px;margin:0;cursor:pointer}'
+    + 'button:hover{color:var(--fg);border-color:var(--muted)}'
+    + 'button:focus-visible{outline:2px solid var(--link);outline-offset:1px}'
+    + '#b{position:fixed;right:12px;bottom:12px;opacity:.8;box-shadow:0 1px 4px rgba(0,0,0,.2);white-space:nowrap}'
+    + '#b:hover,#b:focus-visible{opacity:1}.o #b{display:none}'
+    + '#d{position:fixed;top:0;right:0;bottom:0;width:min(384px,100vw);display:flex;flex-direction:column;'
+    + 'background:var(--bg);border-left:1px solid var(--border);box-shadow:-4px 0 16px rgba(0,0,0,.15);'
+    + 'transform:translateX(100%);visibility:hidden;transition:transform .15s,visibility .15s}'
+    + '.o #d{transform:none;visibility:visible}'
+    + '@media (prefers-reduced-motion:reduce){#d{transition:none}}'
+    + '#d iframe{flex:1;border:0;width:100%;min-height:0}'
+    + '.h{display:flex;align-items:center;justify-content:space-between;padding:6px 12px;'
+    + 'border-bottom:1px solid var(--border);font-weight:600}'
+    + '#s{position:fixed;color:var(--bg);background:var(--link);border-color:var(--link);font-weight:500;'
+    + 'box-shadow:0 2px 8px rgba(0,0,0,.25)}#s:hover{color:var(--bg);border-color:var(--link)}'
+    + '</style><div class="w"><button id="b" type="button" title="comments on this file" aria-expanded="false">comments</button>'
+    + '<aside id="d" aria-label="Comments"><div class="h"><span>Comments</span><button id="x" type="button">close</button></div></aside>'
+    + '<button id="s" type="button" hidden>Comment</button></div>'
+  var wrap = root.querySelector('.w'), btn = root.getElementById('b'), selBtn = root.getElementById('s')
+  var mount = function () { if (!host.isConnected) document.documentElement.appendChild(host) }
+  mount()
+
+  // the colours of the anchors in the page text
+  try {
+    var sheet = new CSSStyleSheet()
+    sheet.replaceSync('::highlight(shares-cm){background-color:rgba(255,212,0,.32)}'
+      + '::highlight(shares-cm-near){text-decoration:underline dashed rgba(230,160,0,.9)}'
+      + '::highlight(shares-cm-on){background-color:rgba(255,170,0,.55)}')
+    document.adoptedStyleSheets = Array.prototype.concat.call(document.adoptedStyleSheets, [sheet])
+  } catch (e) {}
+
+  // the Comment control follows its selection when the page scrolls
+  var frameReq = 0
+  function putSel() {
+    frameReq = 0
+    var s = window.getSelection()
+    var rects = s && !s.isCollapsed && s.rangeCount ? s.getRangeAt(0).getClientRects() : []
+    if (selBtn.hidden || !rects.length) return
+    put(rects[rects.length - 1])
+  }
+  function put(r) {
+    var w = document.documentElement.clientWidth, h = window.innerHeight
+    selBtn.style.left = Math.max(4, Math.min(r.right, w - selBtn.offsetWidth - 8)) + 'px'
+    var top = r.bottom + 6
+    // no room below the text: above it
+    if (top + selBtn.offsetHeight > h - 4) top = r.top - selBtn.offsetHeight - 6
+    selBtn.style.top = Math.max(4, top) + 'px'
+  }
+  document.addEventListener('scroll', function () {
+    if (!selBtn.hidden && !frameReq) frameReq = requestAnimationFrame(putSel)
+  }, { capture: true, passive: true })
+
+  cmStart({
+    src: panel,
+    box: root.getElementById('d'),
+    btn: btn,
+    closeBtn: root.getElementById('x'),
+    selBtn: selBtn,
+    // script of the page can replace <body> and remove the host element
+    doc: function () { mount(); return document.body },
+    watch: document.documentElement,
+    skip: function (el) { return !!el.closest('script,style,noscript,template,textarea,select,title') },
+    hl: 'shares-cm',
+    theme: false,
+    isOpen: function () { return wrap.classList.contains('o') },
+    setOpen: function (on) { wrap.classList.toggle('o', on) },
+    count: function (n) { btn.textContent = 'comments' + (n ? ' ' + n : '') },
+    sel: function (rect) {
+      selBtn.hidden = !rect
+      if (rect) put(rect)
+    },
+    draft: function () {},
+    dynamic: true,
+  })
+})()

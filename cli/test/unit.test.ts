@@ -1,10 +1,11 @@
 import { mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { loadConfig, parseConfig, updateConfig } from '../config'
+import { loadConfig, loginConfigPath, parseConfig, updateConfig } from '../config'
 import { collect, defaultName, deslug, localCopy, mirror } from '../files'
-import { HELP, type Io, loginBase, main, parseArgs, setAttrs } from '../main'
+import type { CommentThread } from '../../src/api-types'
+import { commentTarget, HELP, type Io, loginBase, main, parseArgs, setAttrs, threadText } from '../main'
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'share-unit-'))
 
@@ -109,6 +110,139 @@ describe('share collection rm', () => {
   })
 })
 
+describe('share comments, comment, resolve, reopen', () => {
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  const comment = {
+    id: 'c01', share: 'doc-a1', path: '', version: 2, parent: null, author: 'a@metabase.com', body: 'Why?', anchor: null,
+    createdAt: Date.UTC(2026, 10, 30, 12, 5), editedAt: null, resolvedAt: null, resolvedBy: null, deleted: false,
+  }
+  const thread: CommentThread = {
+    ...comment, path: 'notes/a.md', anchor: { exact: 'two\nlines' }, body: 'Why?\nSay more.',
+    replies: [{ ...comment, id: 'c02', parent: 'c01', author: 'agent:bot', body: 'Fixed in v3', createdAt: Date.UTC(2026, 10, 30, 13) }],
+  }
+
+  // a fake server that answers every request with `answer`
+  function run(argv: string[], answer: unknown = comment, stdin = '') {
+    const reqs: { call: string; body?: unknown }[] = []
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      const u = new URL(url)
+      reqs.push({ call: `${init.method} ${u.pathname}${u.search}`, ...(init.body ? { body: JSON.parse(String(init.body)) } : {}) })
+      return Response.json(answer)
+    })
+    const home = tmp()
+    let stdout = ''
+    let stderr = ''
+    const io: Io = {
+      stdout: (s) => { stdout += s },
+      stderr: (s) => { stderr += s },
+      stdin: async () => new TextEncoder().encode(stdin),
+      env: { HOME: home, SHARES_URL: 'https://app.test', SHARES_TOKEN: 't' },
+      cwd: home,
+    }
+    return main(argv, io).then((code) => ({ code, stdout, stderr, reqs }))
+  }
+
+  it('takes -m as the comment for `comment` and as metadata for the other commands', () => {
+    expect(parseArgs(['comment', 'doc-a1', '-m', 'a=b']).opts).toMatchObject({ body: 'a=b', meta: {} })
+    expect(parseArgs(['-m', 'no equals sign', 'comment', 'doc-a1']).opts.body).toBe('no equals sign')
+    expect(parseArgs(['comment', 'doc-a1', '--message', 'long form']).opts).toMatchObject({ body: 'long form' })
+    expect(parseArgs(['set', 'doc-a1', '-m', 'a=b']).opts).toMatchObject({ meta: { a: 'b' } })
+    expect(parseArgs(['set', 'doc-a1', '-m', 'a=b']).opts.body).toBeUndefined()
+    expect(() => parseArgs(['comment', 'doc-a1', '-m', 'a', '-m', 'b'])).toThrow(/-m once/)
+  })
+
+  it('reads the share, the version and the file from a slug or a URL', () => {
+    expect(commentTarget('doc-a1')).toEqual({ slug: 'doc-a1' })
+    expect(commentTarget('https://shares.test/doc-a1/')).toEqual({ slug: 'doc-a1' })
+    expect(commentTarget('https://shares.test/doc-a1/notes/a%20b.md#h')).toEqual({ slug: 'doc-a1', path: 'notes/a b.md' })
+    expect(commentTarget('https://shares.test/doc-a1@3/index.md')).toEqual({ slug: 'doc-a1', version: 3, path: 'index.md' })
+    expect(commentTarget('doc-a1/index.md', './notes/a.md')).toEqual({ slug: 'doc-a1', path: 'notes/a.md' })
+  })
+
+  it('lists open threads, and with --all and --file the resolved ones of one file', async () => {
+    const open = await run(['comments', 'https://shares.test/doc-a1/'], [thread])
+    expect(open.reqs).toEqual([{ call: 'GET /_api/shares/doc-a1/comments?open=1' }])
+    expect(open.stdout).toBe([
+      'c01  open  notes/a.md  v2  a@metabase.com  2026-11-30 12:05',
+      '  > two',
+      '  > lines',
+      '  Why?',
+      '  Say more.',
+      '  c02  agent:bot  2026-11-30 13:00',
+      '    Fixed in v3',
+      '',
+    ].join('\n'))
+    const all = await run(['comments', 'doc-a1', '--file', 'notes/a.md', '--all', '--json'], [thread])
+    expect(all.reqs).toEqual([{ call: 'GET /_api/shares/doc-a1/comments?path=notes%2Fa.md' }])
+    expect(JSON.parse(all.stdout)).toEqual([thread])
+  })
+
+  it('shows who resolved a thread, a thread on the whole share and a deleted root', () => {
+    const t = { ...thread, path: '', anchor: null, body: '', deleted: true, resolvedAt: 1, resolvedBy: 'b@metabase.com' }
+    expect(threadText(t).split('\n').slice(0, 2)).toEqual([
+      'c01  resolved by b@metabase.com  (whole share)  v2  a@metabase.com  2026-11-30 12:05',
+      '  (deleted)',
+    ])
+  })
+
+  it('says on stderr that a share has no open comments, and prints [] with --json', async () => {
+    const r = await run(['comments', 'doc-a1'], [])
+    expect(r).toMatchObject({ code: 0, stdout: '', stderr: 'no open comments (--all shows resolved ones)\n' })
+    expect((await run(['comments', 'doc-a1', '--json'], [])).stdout).toBe('[]\n')
+  })
+
+  it('starts a thread on the share, on a file, and on quoted text of a file', async () => {
+    const whole = await run(['comment', 'doc-a1', '-m', 'Why?'])
+    expect(whole.reqs).toEqual([{ call: 'POST /_api/shares/doc-a1/comments', body: { body: 'Why?' } }])
+    expect(whole.stdout).toBe('started thread c01\n')
+    const file = await run(['comment', 'https://shares.test/doc-a1@2/notes/a.md', '-m', 'Why?'], { ...comment, path: 'notes/a.md' })
+    expect(file.reqs[0].body).toEqual({ body: 'Why?', path: 'notes/a.md', version: 2 })
+    expect(file.stdout).toBe('started thread c01 on notes/a.md\n')
+    const quote = await run(['comment', 'doc-a1', '--file', 'index.md', '--quote', 'the text', '-m', 'Why?', '--json'])
+    expect(quote.reqs[0].body).toEqual({ body: 'Why?', path: 'index.md', anchor: { exact: 'the text' } })
+    expect(JSON.parse(quote.stdout)).toEqual(comment)
+  })
+
+  it('replies to a thread, with the text from stdin for -m -', async () => {
+    const r = await run(['comment', 'doc-a1', '--reply', 'c01', '-m', '-'], { ...comment, id: 'c02', parent: 'c01' }, 'Fixed in v3\n')
+    expect(r.reqs).toEqual([{ call: 'POST /_api/shares/doc-a1/comments', body: { body: 'Fixed in v3', parent: 'c01' } }])
+    expect(r.stdout).toBe('replied to c01: c02\n')
+  })
+
+  it('resolves and reopens a thread', async () => {
+    const done = await run(['resolve', 'https://shares.test/doc-a1/', 'c01'])
+    expect(done.reqs).toEqual([{ call: 'POST /_api/shares/doc-a1/comments/c01', body: { resolved: true } }])
+    expect(done.stdout).toBe('resolved c01\n')
+    const again = await run(['reopen', 'doc-a1', 'c01', '--json'])
+    expect(again.reqs[0].body).toEqual({ resolved: false })
+    expect(JSON.parse(again.stdout)).toEqual(comment)
+  })
+
+  it.each([
+    { args: ['comments'], error: /usage: share comments/ },
+    { args: ['comment', 'doc-a1'], error: /usage: share comment/ },
+    { args: ['comment', '-m', 'text'], error: /usage: share comment/ },
+    { args: ['comment', 'doc-a1', '-m', '  '], error: /the comment is empty/ },
+    { args: ['comment', 'doc-a1', '-m', '-'], error: /the comment is empty/ },
+    { args: ['comment', 'doc-a1', '--quote', 'x', '-m', 'text'], error: /name the file/ },
+    { args: ['comment', 'doc-a1', '--reply', 'c01', '--file', 'a.md', '-m', 'text'], error: /leave out --file and --quote/ },
+    { args: ['resolve', 'doc-a1'], error: /usage: share resolve <url-or-slug> <id>/ },
+    { args: ['reopen'], error: /usage: share reopen <url-or-slug> <id>/ },
+  ])('gives a usage error for $args and makes no request', async ({ args, error }) => {
+    const r = await run(args)
+    expect(r.code).toBe(2)
+    expect(r.stderr).toMatch(error)
+    expect(r.reqs).toEqual([])
+  })
+
+  it('is in the help text', () => {
+    for (const c of ['share comments <url-or-slug>', 'share comment <url-or-slug>', 'share resolve <url-or-slug> <id>', 'share reopen <url-or-slug> <id>']) {
+      expect(HELP).toContain(c)
+    }
+  })
+})
+
 describe('deslug', () => {
   it('strips scheme, host, query and the trailing slash', () => {
     expect(deslug('https://shares.metabase.fyi/report-a3f2b/')).toBe('report-a3f2b')
@@ -173,6 +307,12 @@ describe('config', () => {
     writeFileSync(join(home, '.config/mb-shares/env'), 'BASE_URL=https://old/\nUPLOAD_TOKEN=t\n')
     const c = loadConfig({ HOME: home })
     expect(c).toMatchObject({ baseUrl: 'https://old', token: 't', path: join(home, '.config/mb-shares/env'), legacy: true })
+  })
+
+  it('saves the login token under the user profile when HOME is not set', () => {
+    expect(loginConfigPath({})).toBe(join(homedir(), '.config/shares/config'))
+    expect(loginConfigPath({ HOME: '/h' })).toBe(join('/h', '.config/shares/config'))
+    expect(loginConfigPath({ HOME: '/h', SHARE_CONF: '/c' })).toBe('/c')
   })
 
   it('logs in at the default app, not the BASE_URL of the old mb-shares env file', () => {

@@ -21,11 +21,18 @@ export interface Config {
 
 type Env = Record<string, string | undefined>
 
+// where `share login` saves the token: SHARE_CONF, else
+// ~/.config/shares/config (no HOME, as in PowerShell: the user profile)
+export function loginConfigPath(env: Env = process.env): string {
+  return env.SHARE_CONF || join(env.HOME || homedir(), '.config/shares/config')
+}
+
+// the config file to read: loginConfigPath, or the old mb-shares file when
+// only that one exists
 export function configPath(env: Env = process.env): string {
-  if (env.SHARE_CONF) return env.SHARE_CONF
-  const home = env.HOME || homedir()
-  const path = join(home, '.config/shares/config')
-  const old = join(home, '.config/mb-shares/env')
+  const path = loginConfigPath(env)
+  if (env.SHARE_CONF) return path
+  const old = join(env.HOME || homedir(), '.config/mb-shares/env')
   return !existsSync(path) && existsSync(old) ? old : path
 }
 

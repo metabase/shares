@@ -1,8 +1,8 @@
 // Release build of the `share` CLI: bun cli/build.ts <version> [target...]
 //
-// dist/share-<os>-<arch>: standalone binaries (bun build --compile), the
-// files that install.sh downloads, and dist/SHA256SUMS. Targets default
-// to all.
+// dist/share-<os>-<arch> (share-windows-x64.exe on Windows): standalone
+// binaries (bun build --compile), the files that install.sh and install.ps1
+// download, and dist/SHA256SUMS. Targets default to all.
 
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -14,6 +14,7 @@ const TARGETS: Record<string, string> = {
   'darwin-x64': 'bun-darwin-x64',
   'linux-x64': 'bun-linux-x64-baseline',
   'linux-arm64': 'bun-linux-arm64',
+  'windows-x64': 'bun-windows-x64-baseline',
 }
 
 const [version, ...only] = process.argv.slice(2)
@@ -32,8 +33,10 @@ const bun = (args: string[]) => execFileSync(process.execPath, ['build', ...args
 
 const sums: string[] = []
 for (const name of only.length ? only : Object.keys(TARGETS)) {
-  const out = join(dist, `share-${name}`)
+  // bun adds .exe to a Windows outfile without it; name it here so SHA256SUMS names the file
+  const file = `share-${name}${name.startsWith('windows-') ? '.exe' : ''}`
+  const out = join(dist, file)
   bun(['cli/share.ts', '--compile', `--target=${TARGETS[name]}`, '--minify', ...define, '--outfile', out])
-  sums.push(`${createHash('sha256').update(readFileSync(out)).digest('hex')}  share-${name}`)
+  sums.push(`${createHash('sha256').update(readFileSync(out)).digest('hex')}  ${file}`)
 }
 if (sums.length) writeFileSync(join(dist, 'SHA256SUMS'), sums.join('\n') + '\n')

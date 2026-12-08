@@ -1,0 +1,304 @@
+// Comments on a share page of the content host: the part that rendered
+// pages and raw HTML pages share. The panel is a frame of the app host;
+// this script cannot read it. It sends the anchor of a text selection to
+// the frame, and it draws highlights for the anchors that the frame sends.
+// Script of the share runs on this page too, so nothing here is a secret
+// and the frame trusts none of it.
+// It runs after anchor.js.txt, in the same function.
+//
+// ui: what the page gives.
+//   src        URL of the panel
+//   box        element that gets the frame
+//   btn        button that opens and closes the drawer
+//   closeBtn   close button of the drawer
+//   selBtn     the Comment control of a selection
+//   doc()      root element of the page text
+//   watch      element whose DOM changes place the highlights again
+//   skip(el)   true: the text in el is not page text
+//   hl         prefix of the highlight names
+//   theme      true: give the stored theme of rendered pages to the panel
+//   isOpen(), setOpen(on)   state of the drawer
+//   count(n)   show the number of open threads
+//   sel(rect)  put the Comment control at the end of a selection (the last
+//              client rect), or hide it (null)
+//   draft(on)  a comment is in work in the panel
+//   dynamic    true: script of the page can build the text (raw HTML)
+function cmStart(ui) {
+  var src = new URL(ui.src), APP = src.origin
+  if (ui.theme) {
+    var theme = ''
+    try { theme = localStorage.getItem('theme') || '' } catch (e) {}
+    if (theme) src.searchParams.set('t', theme)
+  }
+  var frame = document.createElement('iframe')
+  frame.title = 'Comments'
+  var btn = ui.btn, doc = ui.doc()
+
+  var ready = false, queue = []
+  // open threads from the frame: {id, anchor}
+  var threads = []
+  // id -> {state, start, end, heading}; valid for `text`
+  var placed = {}, text = null
+  // id -> Range of a placed thread
+  var ranges = {}
+  var nodes = [], starts = []
+  var focus = null, pending = null
+  // A dynamic page can get its text after the load. Until it is settled, a
+  // thread with no place has the state `wait`, not `outdated`.
+  var settled = !ui.dynamic
+
+  function post(m) {
+    m.shares = 'comments'
+    if (ready) frame.contentWindow.postMessage(m, APP)
+    else queue.push(m)
+  }
+
+  // The text of the page: the text nodes of the root in document order,
+  // without the text that ui.skip refuses.
+  function read() {
+    doc = ui.doc()
+    nodes = []; starts = []
+    if (!doc) return ''
+    var w = document.createTreeWalker(doc, NodeFilter.SHOW_TEXT), n, t = ''
+    while ((n = w.nextNode())) {
+      if (!n.length || !n.parentElement || ui.skip(n.parentElement)) continue
+      nodes.push(n); starts.push(t.length); t += n.data
+    }
+    return t
+  }
+  // a text offset as [node, offset in the node]; an end offset stays in
+  // the node that it ends
+  function point(off, isEnd) {
+    var a = 0, b = nodes.length - 1
+    while (a < b) {
+      var mid = (a + b + 1) >> 1
+      if (isEnd ? starts[mid] < off : starts[mid] <= off) a = mid; else b = mid - 1
+    }
+    return [nodes[a], Math.max(0, Math.min(nodes[a].length, off - starts[a]))]
+  }
+  function rangeOf(s, e) {
+    var r = document.createRange(), p = point(s, false), q = point(e, true)
+    r.setStart(p[0], p[1]); r.setEnd(q[0], q[1])
+    return r
+  }
+
+  // exact or approximate text, then the heading, else outdated
+  function find(th) {
+    var a = th.anchor
+    if (!a || typeof a.exact !== 'string') return { state: 'none' }
+    var hit = nodes.length ? cmLocate(text, a) : null
+    if (hit) return hit
+    var h = typeof a.heading === 'string' && a.heading ? document.getElementById(a.heading) : null
+    if (h && doc && doc.contains(h) && /^H[1-6]$/.test(h.tagName)) return { state: 'heading', heading: a.heading }
+    return { state: settled ? 'outdated' : 'wait' }
+  }
+
+  function place() {
+    var t = read(), fresh = t !== text
+    text = t
+    var marks = [], near = [], on = [], report = []
+    ranges = {}
+    threads.forEach(function (th) {
+      var p = (!fresh && placed[th.id]) || find(th), r = null
+      placed[th.id] = p
+      if (p.state === 'exact' || p.state === 'fuzzy') {
+        r = rangeOf(p.start, p.end)
+        ;(th.id === focus ? on : marks).push(r)
+      } else if (p.state === 'heading') {
+        var h = document.getElementById(p.heading)
+        if (h) { r = document.createRange(); r.selectNodeContents(h); (th.id === focus ? on : near).push(r) }
+      }
+      if (r) ranges[th.id] = r
+      report.push({ id: th.id, state: p.state, pos: r ? Math.round(r.getBoundingClientRect().top + window.scrollY) : 0 })
+    })
+    if (pending && nodes.length) on.push(rangeOf(pending.start, pending.end))
+    if (window.Highlight && window.CSS && CSS.highlights) {
+      var set = function (name, rs) {
+        var h = new Highlight()
+        rs.forEach(function (r) { h.add(r) })
+        CSS.highlights.set(ui.hl + name, h)
+      }
+      set('', marks); set('-near', near); set('-on', on)
+    }
+    // the frame gets all places when it sends its threads
+    if (fresh && ready) post({ type: 'placed', list: report })
+  }
+
+  // The anchor of the selection, or null: the selection must be in the
+  // root of the page text.
+  function selected() {
+    var s = window.getSelection()
+    if (!s || s.isCollapsed || !s.rangeCount) return null
+    var r = s.getRangeAt(0)
+    var t = read(), lo = -1, hi = -1
+    if (!doc || !doc.contains(r.commonAncestorContainer)) return null
+    for (var k = 0; k < nodes.length; k++) {
+      var n = nodes[k]
+      if (r.comparePoint(n, n.length) < 0) continue
+      if (r.comparePoint(n, 0) > 0) break
+      // a border of the selection in this node, else the whole node
+      var a = r.comparePoint(n, 0) < 0 ? r.startOffset : 0
+      var b = r.comparePoint(n, n.length) > 0 ? r.endOffset : n.length
+      if (b <= a) continue
+      if (lo < 0) lo = starts[k] + a
+      hi = starts[k] + b
+    }
+    while (lo < hi && /\s/.test(t[lo])) lo++
+    while (hi > lo && /\s/.test(t[hi - 1])) hi--
+    if (lo < 0 || hi <= lo) return null
+    // the limit of the stored text
+    hi = Math.min(hi, lo + 1000)
+    var heading = ''
+    var hs = doc.querySelectorAll('h1,h2,h3,h4,h5,h6')
+    for (var i = 0; i < hs.length && r.comparePoint(hs[i], 0) < 0; i++) heading = hs[i].id || heading
+    var anchor = { exact: t.slice(lo, hi), prefix: t.slice(Math.max(0, lo - 32), lo), suffix: t.slice(hi, hi + 32), start: lo }
+    if (heading && heading.length <= 300) anchor.heading = heading
+    return { anchor: anchor, start: lo, end: hi, range: r }
+  }
+
+  function open(on) {
+    ui.setOpen(on)
+    btn.setAttribute('aria-expanded', on ? 'true' : 'false')
+    try { sessionStorage.setItem('cmo', on ? '1' : '') } catch (e) {}
+  }
+
+  // show the place of a thread on the page
+  function goTo(id, scroll) {
+    focus = id
+    place()
+    var r = ranges[id]
+    if (!r || !scroll) return
+    var top = r.getBoundingClientRect().top
+    if (top >= 60 && top <= window.innerHeight - 80 && r.getClientRects().length) return
+    if (ui.dynamic) {
+      // the page can scroll in a box of its own
+      var el = r.startContainer.nodeType === 1 ? r.startContainer : r.startContainer.parentElement
+      if (el) el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    } else {
+      window.scrollTo({ top: top + window.scrollY - window.innerHeight / 3, behavior: 'smooth' })
+    }
+  }
+
+  window.addEventListener('message', function (e) {
+    if (e.origin !== APP || e.source !== frame.contentWindow) return
+    var m = e.data
+    if (!m || m.shares !== 'comments') return
+    if (m.type === 'threads') {
+      ready = true
+      threads = (Array.isArray(m.threads) ? m.threads : []).filter(function (th) { return th && typeof th.id === 'string' })
+      ui.count(m.open > 0 ? Number(m.open) : 0)
+      // the frame loaded again: no draft, and all places are sent again
+      text = null; pending = null; placed = {}
+      focus = typeof m.focus === 'string' ? m.focus : null
+      place()
+      queue.splice(0).forEach(post)
+    } else if (m.type === 'draft') {
+      ui.draft(!!m.on)
+      if (!m.on && pending) { pending = null; place() }
+    } else if (m.type === 'goto') {
+      goTo(String(m.id), true)
+    } else if (m.type === 'close') {
+      open(false)
+    }
+  })
+
+  btn.addEventListener('click', function () { open(!ui.isOpen()) })
+  ui.closeBtn.addEventListener('click', function () { open(false) })
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && ui.isOpen()) open(false) })
+
+  // the Comment control at the end of a selection
+  var selBtn = ui.selBtn
+  function offer() {
+    var s = selected()
+    var rects = s ? s.range.getClientRects() : []
+    ui.sel(rects.length ? rects[rects.length - 1] : null)
+  }
+  document.addEventListener('mouseup', function (e) { if (e.target !== selBtn) setTimeout(offer, 0) })
+  document.addEventListener('keyup', function (e) { if (e.shiftKey || e.key === 'Shift') offer() })
+  document.addEventListener('touchend', function () { setTimeout(offer, 0) })
+  document.addEventListener('selectionchange', function () {
+    var s = window.getSelection()
+    if (!s || s.isCollapsed) ui.sel(null)
+  })
+  // keep the selection when the control gets the click
+  selBtn.addEventListener('mousedown', function (e) { e.preventDefault() })
+  selBtn.addEventListener('click', function () {
+    var s = selected()
+    ui.sel(null)
+    if (!s) return
+    pending = { start: s.start, end: s.end }
+    window.getSelection().removeAllRanges()
+    place()
+    post({ type: 'anchor', anchor: s.anchor })
+    open(true)
+  })
+
+  // a click on a highlight opens its thread
+  document.addEventListener('click', function (e) {
+    var s = window.getSelection(), at = e.target
+    if (!doc || !at || !at.closest || !doc.contains(at)) return
+    if ((s && !s.isCollapsed) || at.closest('a,button,input,textarea,select,summary,label')) return
+    for (var id in ranges) {
+      var rects = ranges[id].getClientRects()
+      for (var i = 0; i < rects.length; i++) {
+        var q = rects[i]
+        if (e.clientX >= q.left && e.clientX <= q.right && e.clientY >= q.top && e.clientY <= q.bottom) {
+          goTo(id, false)
+          post({ type: 'show', id: id })
+          open(true)
+          return
+        }
+      }
+    }
+  })
+
+  // The DOM changes after the load: place the highlights again.
+  //   rendered pages: syntax colours and diagrams replace text nodes; one
+  //     pass 150 ms after the last change
+  //   dynamic pages: a pass at most each 200 ms until the page is settled
+  //     (the load, then 2 s with no change; 12 s at most). Then the time
+  //     between two passes grows from 0.5 s to 30 s, so a page that changes
+  //     all the time costs little. An action of the reader starts it at
+  //     0.5 s again.
+  var timer = null, quiet = null, gap = 500
+  function settle() {
+    if (settled) return
+    settled = true
+    clearTimeout(quiet)
+    // threads with the state `wait` become outdated
+    text = null
+    place()
+  }
+  function arm() {
+    clearTimeout(quiet)
+    if (document.readyState === 'complete') quiet = setTimeout(settle, 2000)
+  }
+  function pass() {
+    timer = null
+    if (settled) gap = Math.min(gap * 2, 30000)
+    if (threads.length || pending) place()
+  }
+  new MutationObserver(function () {
+    if (!ui.dynamic) {
+      clearTimeout(timer)
+      timer = setTimeout(place, 150)
+      return
+    }
+    if (!settled) arm()
+    if (!timer) timer = setTimeout(pass, settled ? gap : 200)
+  }).observe(ui.watch, { childList: true, subtree: true, characterData: true })
+  if (ui.dynamic) {
+    window.addEventListener('load', arm)
+    arm()
+    setTimeout(settle, 12000)
+    var reset = function () { gap = 500 }
+    document.addEventListener('pointerdown', reset, true)
+    document.addEventListener('keydown', reset, true)
+  }
+
+  var was = ''
+  try { was = sessionStorage.getItem('cmo') || '' } catch (e) {}
+  if (was) open(true)
+  frame.src = src.href
+  ui.box.appendChild(frame)
+}
