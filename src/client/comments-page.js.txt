@@ -36,5 +36,6 @@ if (box && document.getElementById('doc') && window.top === window) (function ()
     // the auto-refresh of the page waits while a comment is in work
     draft: function (on) { window.__cmDraft = on },
     dynamic: false,
+    enable: true,
   })
 })()

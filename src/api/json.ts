@@ -5,6 +5,7 @@ import type { Env } from '../env'
 import { isAdmin } from '../env'
 import { canRead, isQueryStore, StoreError } from '../store'
 import type { ShareAttrs, ShareStore } from '../store'
+import { checksApi } from './checks'
 import { commentsApi } from './comments'
 
 const error = (status: number, message: string) => Response.json({ error: message }, { status })
@@ -71,6 +72,7 @@ export async function jsonApi(req: Request, url: URL, key: string, env: Env, sto
         return await commentsApi(req, url, store, slug, extra[0],
           { author: who, write: true, deleteAny: share.owner === who || admin })
       }
+      if (sub === 'checks') return await checksApi(req, url, store, slug, { author: who, write: true })
       if (sub === undefined && req.method === 'POST') {
         if (share.owner !== who && !admin) return error(403, `owned by ${share.owner}`)
         const attrs = await body<ShareAttrs>(req)

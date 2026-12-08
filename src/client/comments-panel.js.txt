@@ -2,7 +2,8 @@
 // page on the content host. The page in the parent window is not trusted:
 // script of the share runs there. A message from it only fills the quote
 // of the new comment, which the reader sees before the post, opens a
-// thread, or sets the order and the place tags of the threads.
+// thread, sets the order and the place tags of the threads, or sets a
+// checkbox of this file.
 
 (function () {
   var data = JSON.parse(document.getElementById('cm-data').textContent)
@@ -92,8 +93,24 @@
       show(String(m.id))
     } else if (m.type === 'placed' && Array.isArray(m.list)) {
       arrange(m.list)
+    } else if (m.type === 'check' && typeof m.key === 'string' && typeof m.on === 'boolean') {
+      saveCheck(m.key, m.on)
     }
   })
+
+  // A checkbox change of the page: save it, then give the page the state of
+  // all boxes of the file (also after a refused save, so the box goes back).
+  // The saves go out one at a time, in order.
+  var saves = Promise.resolve()
+  function saveCheck(key, on) {
+    var body = new URLSearchParams({ action: 'check', key: key, checked: on ? '1' : '' })
+    saves = saves.then(function () {
+      return fetch(location.pathname + location.search, { method: 'POST', body: body, credentials: 'same-origin' })
+        .then(function (r) { return r.json() })
+        .then(function (j) { if (j && j.checks) send({ type: 'checks', checks: j.checks, error: j.error || null }) })
+        .catch(function () { send({ type: 'checks', checks: null, error: 'not saved' }) })
+    })
+  }
 
   // a click on the quote of a thread shows its place on the page
   document.addEventListener('click', function (e) {
@@ -109,6 +126,6 @@
   var at = location.hash ? document.getElementById(location.hash.slice(1)) : null
   var cur = at && at.closest('article[data-t]')
   if (cur) cur.classList.add('on')
-  send({ type: 'threads', threads: data.threads, open: data.open, focus: cur ? cur.getAttribute('data-t') : null })
+  send({ type: 'threads', threads: data.threads, open: data.open, focus: cur ? cur.getAttribute('data-t') : null, checks: data.checks })
   send({ type: 'draft', on: false })
 })()

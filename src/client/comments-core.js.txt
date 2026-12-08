@@ -23,6 +23,14 @@
 //              client rect), or hide it (null)
 //   draft(on)  a comment is in work in the panel
 //   dynamic    true: script of the page can build the text (raw HTML)
+//   enable     true: the page has its shared checkboxes disabled until the
+//              state loads (rendered pages); this client enables them
+//
+// Shared checkboxes: the inputs with a data-share-check attribute in the
+// root of the page text. The frame gives their state (key -> [checked,
+// changed by, changed at]; keys with no entry keep the state of the file)
+// and saves a change. On a dynamic page a box that this client changes
+// gets input and change events, so the script of the page sees the state.
 function cmStart(ui) {
   var src = new URL(ui.src), APP = src.origin
   if (ui.theme) {
@@ -46,6 +54,52 @@ function cmStart(ui) {
   // A dynamic page can get its text after the load. Until it is settled, a
   // thread with no place has the state `wait`, not `outdated`.
   var settled = !ui.dynamic
+
+  var BOX = 'input[type=checkbox][data-share-check]'
+  // null until the frame loads
+  var checks = null, applying = false, seen = new WeakSet(), boxTimer = null
+  var has = function (o, k) { return Object.prototype.hasOwnProperty.call(o, k) }
+  var keyOf = function (box) { return (box.getAttribute('data-share-check') || '').trim() }
+  function setBox(box) {
+    var k = keyOf(box), st = k && has(checks, k) && Array.isArray(checks[k]) ? checks[k] : null
+    if (ui.enable) {
+      box.disabled = false
+      box.title = st ? (st[0] ? 'checked' : 'unchecked') + (st[1] ? ' by ' + st[1] : '')
+        + (st[2] ? ', ' + new Date(st[2]).toLocaleString() : '') : ''
+    }
+    if (!st || box.checked === !!st[0]) return
+    box.checked = !!st[0]
+    if (!ui.dynamic) return
+    applying = true
+    try {
+      box.dispatchEvent(new Event('input', { bubbles: true }))
+      box.dispatchEvent(new Event('change', { bubbles: true }))
+    } finally { applying = false }
+  }
+  // all: every box; else only the boxes that are new on the page
+  function applyChecks(all) {
+    var root = ui.doc()
+    if (!checks || !root) return
+    var list = root.querySelectorAll(BOX)
+    for (var i = 0; i < list.length; i++) {
+      if (!all && seen.has(list[i])) continue
+      seen.add(list[i])
+      setBox(list[i])
+    }
+  }
+  document.addEventListener('change', function (e) {
+    var box = e.target, root = ui.doc()
+    if (applying || !box || !box.matches || !box.matches(BOX) || !root || !root.contains(box)) return
+    var k = keyOf(box)
+    if (!k) return
+    if (checks) {
+      checks[k] = [box.checked, '', Date.now()]
+      // other boxes with the same key
+      applyChecks(true)
+    }
+    // before the frame loads, the message waits in the queue
+    post({ type: 'check', key: k, on: box.checked })
+  }, true)
 
   function post(m) {
     m.shares = 'comments'
@@ -191,6 +245,8 @@ function cmStart(ui) {
       text = null; pending = null; placed = {}
       focus = typeof m.focus === 'string' ? m.focus : null
       place()
+      checks = m.checks && typeof m.checks === 'object' ? m.checks : {}
+      applyChecks(true)
       queue.splice(0).forEach(post)
     } else if (m.type === 'draft') {
       ui.draft(!!m.on)
@@ -199,6 +255,9 @@ function cmStart(ui) {
       goTo(String(m.id), true)
     } else if (m.type === 'close') {
       open(false)
+    } else if (m.type === 'checks' && m.checks && typeof m.checks === 'object') {
+      checks = m.checks
+      applyChecks(true)
     }
   })
 
@@ -279,6 +338,8 @@ function cmStart(ui) {
     if (threads.length || pending) place()
   }
   new MutationObserver(function () {
+    // shared checkboxes that the page adds after the load
+    if (checks && !boxTimer) boxTimer = setTimeout(function () { boxTimer = null; applyChecks(false) }, 100)
     if (!ui.dynamic) {
       clearTimeout(timer)
       timer = setTimeout(place, 150)

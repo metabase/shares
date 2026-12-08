@@ -50,10 +50,10 @@ export interface Activity {
 }
 
 import type {
-  Comment, CommentCreate, CommentThread, Collection, CollectionUpdate, ImportRequest, ImportResponse, ShareAttrs, ShareInfo, ShareManifest, VersionInfo, Visibility,
+  Check, CheckSet, Comment, CommentCreate, CommentThread, Collection, CollectionUpdate, ImportRequest, ImportResponse, ShareAttrs, ShareInfo, ShareManifest, VersionInfo, Visibility,
 } from '../api-types'
 
-export type { Comment, CommentCreate, CommentThread, Collection, CollectionUpdate, ShareAttrs, ShareInfo, ShareManifest, VersionInfo, Visibility }
+export type { Check, CheckSet, Comment, CommentCreate, CommentThread, Collection, CollectionUpdate, ShareAttrs, ShareInfo, ShareManifest, VersionInfo, Visibility }
 
 export const VISIBILITIES: readonly Visibility[] = ['private', 'org', 'public']
 
@@ -210,6 +210,11 @@ export interface QueryStore {
   resolveComment(slug: string, id: string, by: string | null): Promise<Comment>
   // removes the text and keeps the row; audit logged
   deleteComment(slug: string, id: string, by: string): Promise<void>
+  // The shared state of checkboxes: the boxes that a reader changed, of
+  // one file or of all files. A missing share is StoreError(404).
+  checks(slug: string, path?: string): Promise<Check[]>
+  // path: a file of the live version
+  setCheck(slug: string, c: CheckSet, by: string): Promise<Check>
   // open threads per slug, for lists; slugs without one are left out
   openThreads(slugs: string[]): Promise<Map<string, number>>
 
