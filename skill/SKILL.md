@@ -1,6 +1,6 @@
 ---
 name: mb-shares
-description: Publish files, dirs, or stdin to Metabase shares (shares.metabase.fyi, private to @metabase.com Google accounts) with the `share` CLI, read a pasted share link, pull a share's files back down, or publish agent output into a collection with metadata. Use when the user wants to share a file/doc/report/code with coworkers, read/download an existing share or a shares.metabase.fyi / mb-shares URL someone sent, says "share this", "mb-shares", "publish this for the team", or wants a private link viewable by @metabase.com Google accounts.
+description: Publish files, dirs, or stdin to Metabase shares (shares.metabase.fyi, private to @metabase.com Google accounts) with the `share` CLI, read a pasted share link, pull a share's files back down, read and answer the comments on a share, or publish agent output into a collection with metadata. Use when the user wants to share a file/doc/report/code with coworkers, read/download an existing share or a shares.metabase.fyi / mb-shares URL someone sent, says "share this", "mb-shares", "publish this for the team", "address the comments on this share", or wants a private link viewable by @metabase.com Google accounts.
 ---
 
 # Metabase shares
@@ -27,7 +27,8 @@ share login                             # opens the browser; approve; token save
 `share login` prints a URL and a code. In an agent session, show both to the
 user and wait: the user approves in the browser, then the command saves the
 token to `~/.config/shares/config` (mode 0600) and exits. Binaries are for
-macOS and Linux (glibc); on Windows, use WSL.
+macOS, Linux (glibc) and Windows x64. On Windows, install in PowerShell with
+`irm https://app.shares.metabase.fyi/install.ps1 | iex`.
 
 Old mb-shares setup (`~/.config/mb-shares/env`, a token from `/_token` on
 mb-shares.escherize.workers.dev): run `share login` once. The new CLI
@@ -69,6 +70,7 @@ share ls <url-or-slug>           # files in a share
 share log <url-or-slug>          # visibility, then versions, newest first
 share --local <url>[/file]       # url -> local path it was published from
 share views <url-or-slug>        # who viewed a share (email, count, last)
+share comments <url-or-slug>     # open comment threads (see Comments)
 share whoami                     # account of the saved token
 share logout                     # revoke this machine's token
 share update                     # replace the binary with the latest release
@@ -100,12 +102,58 @@ share --json cat <url>                # [{"path","content"}, ...]
 share --json ls <slug>                # file list
 share --json log <slug>               # [{version, message, ...}, ...]
 share --json whoami                   # {email, ..., base_url, content_url}
+share --json comments <slug>          # [{id, path, version, author, body, anchor, resolvedAt, replies: [...]}, ...]
 url=$(share --json ./out | jq -r .url)
 ```
 
 To read a share (e.g. the user pastes a share URL): `share cat <url>`.
 Multi-file shares print with `==> name <==` headers. Do NOT WebFetch share
 URLs: the Google login wall blocks it; `share cat` sends the bearer token.
+
+## Comments
+
+Everyone who can read a share can comment on it: on the whole share, on one
+file, or on selected text of a rendered page or an HTML file. Threads have one level of
+replies and are open or resolved. People comment in the web app; you read and
+answer with the CLI.
+
+```bash
+share comments <url-or-slug>                    # open threads, oldest first, with ids
+share comments <url-or-slug> --all              # resolved threads too
+share comments <url-or-slug> --file index.md    # one file (a file URL works too)
+share comment <url-or-slug> -m "text"           # new thread on the whole share
+share comment <url-or-slug> --file index.md --quote "exact text" -m "text"
+                                                # new thread on that text of the file
+share comment <url-or-slug> --reply <id> -m "text"   # reply to a thread
+... | share comment <url-or-slug> --reply <id> -m -  # long text from stdin
+share resolve <url-or-slug> <id>                # resolve a thread
+share reopen <url-or-slug> <id>                 # open it again
+```
+
+When the user asks you to address the comments on a share:
+
+1. `share --json comments <url>`: the open threads. Each has `id`, `path`
+   ("" = the whole share), `version` (the version it was written on),
+   `author`, `body`, `anchor.exact` (the text it is about, if any; `prefix`,
+   `suffix` and `heading` say where) and `replies`.
+2. Get the source: `share --local <url>` for the path it was published
+   from, else `share download <url>`. Change the files.
+3. `share -e <path> <slug>`: publish the new version to the same URL.
+4. For each thread you worked on: `share comment <slug> --reply <id> -m
+   "what changed"`. Then `share resolve <slug> <id>` when the change does
+   what the comment asked. For a question, a disagreement or a change you
+   did not make, reply and leave the thread open: its author decides.
+
+A thread keeps the version it was written on. After a new version the page
+finds the quoted text again; when the text is gone, the thread shows as
+outdated with a link to its version (`<slug>@<n>/<file>`), so a reply
+should say what replaced the text. `--quote` text must be text of the
+rendered page, copied exactly. An HTML file of a share gets a small
+comments button when a signed-in reader opens it; when that is not wanted
+(a kiosk page, a pixel-exact layout): `share set <slug> --meta comments=off`. A service token comments as `agent:<name>`
+and needs write scope on the share's collection; with read scope it only
+reads the threads. Edit and delete are in the web app (authors change their
+own comments; the share owner and admins delete any).
 
 ## Collections and metadata
 
@@ -219,4 +267,8 @@ this only for raw data/code shares (`.csv`, `.clj`, logs).
 - `403` on publish: the token cannot write there (service token scope, or the
   share belongs to someone else).
 - `409` on publish: a concurrent publish to the same share: publish again.
+- `400` on `share comment`: the file is not in the share (`share ls`), the
+  text is over 10000 characters, or the share has 2000 comments.
+- `404` on `share resolve`: no thread with that id; `400`: the id is a reply
+  (resolve the thread, the first id of its block in `share comments`).
 - Login loop in the browser: the Google account is not @metabase.com.

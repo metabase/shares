@@ -4,7 +4,7 @@
 
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 
@@ -133,17 +133,19 @@ export function tooOld(min: string | null, current: string): string | null {
   return compareVersions(current, min) === -1 ? `share ${current} is too old for this server: run share update` : null
 }
 
-// The release binary name for this machine, as cli/install.sh picks it:
-// SHARE_OS / SHARE_ARCH override; an x64 process under Rosetta takes the
-// arm64 binary; no musl (Alpine) binary.
+// The release binary name for this machine, as cli/install.sh and
+// cli/install.ps1 pick it: SHARE_OS / SHARE_ARCH override; an x64 process
+// under Rosetta takes the arm64 binary; Windows has only an x64 binary
+// (Windows on arm64 runs it under emulation); no musl (Alpine) binary.
 export function binaryName(env: Env, platform: string = process.platform, arch: string = process.arch,
   rosetta: () => boolean = isRosetta, alpine: () => boolean = () => existsSync('/etc/alpine-release')): string {
   const o = (env.SHARE_OS || platform).toLowerCase()
-  const os = o === 'darwin' ? 'darwin' : o === 'linux' ? 'linux' : null
-  if (!os) throw new Error(`no binary for OS ${o} (macOS and Linux only; on Windows, use WSL)`)
+  const os = o === 'darwin' ? 'darwin' : o === 'linux' ? 'linux' : o === 'win32' || o === 'windows' ? 'windows' : null
+  if (!os) throw new Error(`no binary for OS ${o} (macOS, Linux and Windows only)`)
   const a = env.SHARE_ARCH || arch
   let cpu = a === 'arm64' || a === 'aarch64' ? 'arm64' : a === 'x64' || a === 'x86_64' || a === 'amd64' ? 'x64' : null
   if (!cpu) throw new Error(`no binary for CPU ${a}`)
+  if (os === 'windows') return 'share-windows-x64.exe'
   if (!env.SHARE_ARCH && os === 'darwin' && cpu === 'x64' && rosetta()) cpu = 'arm64'
   if (os === 'linux' && alpine()) throw new Error('no musl (Alpine) binary; use a glibc distribution')
   return `share-${os}-${cpu}`
@@ -223,13 +225,30 @@ export function writableTarget(target: string): string {
   return path
 }
 
+// Where replaceBinary puts the old binary on Windows: a running .exe can
+// be renamed but not deleted or overwritten.
+export const oldBinaryPath = (path: string, pid = process.pid) => join(dirname(path), `.${basename(path)}.old-${pid}`)
+
+// Remove the old binaries that earlier updates left; one that still runs stays.
+function removeOldBinaries(path: string) {
+  const prefix = `.${basename(path)}.old-`
+  for (const f of readdirSync(dirname(path))) {
+    if (f.startsWith(prefix)) try { rmSync(join(dirname(path), f), { force: true }) } catch { /* still running */ }
+  }
+}
+
 // Put `bin` in place of `target`: a temp file in the same directory, mode
 // 755, a run of `<temp> --version`, then a rename over the target (atomic;
-// a running process keeps its old file). Returns the new version.
-export function replaceBinary(target: string, bin: Uint8Array): string {
+// a running process keeps its old file). On Windows the target first moves
+// aside to oldBinaryPath; a later update removes it if this process could
+// not. Returns the new version.
+export function replaceBinary(target: string, bin: Uint8Array, platform: string = process.platform): string {
   const path = writableTarget(target)
   const dir = dirname(path)
-  const tmp = join(dir, `.${basename(path)}.update-${process.pid}`)
+  const windows = platform === 'win32'
+  const tmp = join(dir, `.${basename(path)}.update-${process.pid}${windows ? '.exe' : ''}`)
+  const old = oldBinaryPath(path)
+  if (windows) removeOldBinaries(path)
   try {
     try { writeFileSync(tmp, bin, { mode: 0o755 }) } catch (e) {
       const code = (e as NodeJS.ErrnoException).code
@@ -245,7 +264,16 @@ export function replaceBinary(target: string, bin: Uint8Array): string {
     }
     const m = /share (\S+)/.exec(out)
     if (!m) throw new Error(`the new binary printed no version (${out.trim()}); nothing was changed`)
-    renameSync(tmp, path)
+    if (windows) {
+      renameSync(path, old)
+      try { renameSync(tmp, path) } catch (e) {
+        renameSync(old, path)
+        throw e
+      }
+      try { rmSync(old, { force: true }) } catch { /* still running: a later update removes it */ }
+    } else {
+      renameSync(tmp, path)
+    }
     return m[1]
   } finally {
     rmSync(tmp, { force: true })
@@ -253,7 +281,11 @@ export function replaceBinary(target: string, bin: Uint8Array): string {
 }
 
 // the command for a directory this user cannot write to
-export function installCommand(appUrl: string, dir: string, tag?: string) {
+export function installCommand(appUrl: string, dir: string, tag?: string, platform: string = process.platform) {
+  if (platform === 'win32') {
+    const vars = [`$env:SHARE_INSTALL_DIR='${dir}'`, ...(tag ? [`$env:SHARE_VERSION='${tag}'`] : [])].join('; ')
+    return `${vars}; irm ${appUrl}/install.ps1 | iex   (in a PowerShell window opened as administrator)`
+  }
   const vars = [`SHARE_INSTALL_DIR=${dir}`, ...(tag ? [`SHARE_VERSION=${tag}`] : [])].join(' ')
   return `curl -fsSL ${appUrl}/install.sh | sudo env ${vars} sh`
 }

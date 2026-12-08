@@ -16,6 +16,7 @@ User HTML runs only on the content host, never on the origin that holds tokens, 
 
 ```sh
 curl -fsSL https://app.shares.metabase.fyi/install.sh | sh   # binary to ~/.local/bin/share
+                                                             # Windows (PowerShell): irm https://app.shares.metabase.fyi/install.ps1 | iex
 share login                                                  # approve in the browser
 share report.md                                              # prints the link
 share --private notes.md                                     # a link only you can open
@@ -53,6 +54,71 @@ reader is often an agent; `SHARE_NO_UPDATE_CHECK=1` and CI turn it off.
 
 The config is `~/.config/shares/config` (mode 0600, written by `share login`). `SHARES_URL`,
 `SHARES_CONTENT_URL` and `SHARES_TOKEN` in the environment override it, for CI and agents.
+
+## Comments
+
+Everyone who can read a share can comment on it, signed in on the web app or with a token.
+Readers of a public share without a login see no comments. A thread is on the whole share, on
+one file, or on selected text of a file. It has one level of replies and is open or resolved.
+Every reader replies, resolves and reopens; authors edit and delete their own comments; the owner
+of the share and admins delete any comment. A service token comments as `agent:<name>` and needs
+write scope on the share's collection (with read scope it reads the threads).
+
+Comments are written only on the app host, never from a share's own page: script in a share must
+not be able to post as its viewer.
+
+On a rendered page (markdown, code, CSV, JSON) a signed-in reader selects text and clicks
+**Comment**, or opens the **comments** button: a drawer shows the threads of the file. The drawer
+is a frame of the app host (`/_c/<slug>?f=<file>`), so the page around it cannot read or write
+comments; it has no delete (the share page has it). Open threads are highlighted in the text.
+After a new version the page finds each thread again: by its exact text and the text around it,
+else by text with a few edits ("text changed"), else at its heading ("near its section"), else
+the thread is "outdated" at the top of the drawer with a link to the version it was written on.
+A share in a frame and one combined host (local dev) have no drawer: comment on the share page.
+
+A raw HTML file of a share gets the same drawer when a signed-in reader opens it as a page. The
+content host adds one script element after the last byte of the file (`/_comments.js`, the
+comment client); a `fetch()` of the file, a frame, an anonymous reader and every other file type
+get the bytes of the file with no change. The client keeps out of the way of the page: its
+**comments** button (bottom right), the drawer and the **Comment** control are in a shadow root
+of one element outside `<body>`, it adds no global name and no style rule but `::highlight()`
+rules for its own highlights, and it removes its script element when it starts. A page that
+builds its text with script is searched again after the load and when its DOM changes; a thread
+with no place is "outdated" only after the page is settled. Text in a frame or in a shadow root
+of the page gets no comments. To turn the client off:
+
+```sh
+share set <url-or-slug> --meta comments=off    # every HTML file of the share; --meta comments=on turns it on again
+```
+
+or add `?comments=0` to the URL for one request.
+
+```sh
+share comments <url-or-slug> [--file <path>] [--all]      # open threads; --all: resolved too
+share comment <url-or-slug> -m "text"                     # a thread on the whole share
+share comment <url-or-slug> --file index.md --quote "exact text" -m "text"
+share comment <url-or-slug> --reply <id> -m "text"        # -m - reads the text from stdin
+share resolve <url-or-slug> <id>
+share reopen <url-or-slug> <id>
+```
+
+A thread keeps the version of the share it was written on, and a thread on text keeps an anchor:
+the quoted text, the text before and after it, its offset and the nearest heading. When the file
+changes, the reader's page finds the place again from the anchor. The server does not move
+anchors at publish. A thread whose text is gone is outdated: it stays in the list, with a link to
+the version it was written on (`/<slug>@<n>/<path>`).
+
+API (bearer token; types `Comment`, `CommentThread`, `CommentCreate`, `CommentUpdate` and the
+limits `COMMENT_LIMITS` in [src/api-types.ts](src/api-types.ts)):
+
+| Route | What |
+| --- | --- |
+| `GET /_api/shares/<slug>/comments` | threads, oldest first, each with its `replies`. `?path=<file>`: one file (`path=` empty: threads on the whole share). `?open=1`: no resolved threads |
+| `POST /_api/shares/<slug>/comments` | `{body, path?, version?, anchor?}` starts a thread; `{body, parent}` replies |
+| `POST /_api/shares/<slug>/comments/<id>` | `{body}` edits (the author); `{resolved: true or false}` resolves or reopens a thread |
+| `DELETE /_api/shares/<slug>/comments/<id>` | the author, the owner of the share, or an admin. A deleted thread with replies stays in the list without its text |
+
+A share holds at most 2000 comments; a comment at most 10000 characters.
 
 ## Claude Code skill
 
@@ -113,11 +179,12 @@ Layout:
 | --- | --- |
 | `src/index.ts`, `src/routes.ts` | Worker entry; `contentHost`, `appHost`, `handle` |
 | `src/auth.ts`, `src/tokens.ts` | Google OAuth, sessions, CLI and service tokens, device flow |
-| `src/api/` | bearer API: `cli.ts` (files), `json.ts` (`/_api`), `service.ts` (service tokens) |
+| `src/api/` | bearer API: `cli.ts` (files), `json.ts` (`/_api`), `service.ts` (service tokens), `comments.ts` (comment threads) |
 | `src/store/` | `ShareStore`; `d1r2.ts` is the versioned R2 + D1 store |
 | `src/web/`, `src/render/` | web app pages; file renderers (md, csv, json, code) |
+| `src/client/` | browser scripts as text (`*.js.txt`): the comment drawer of rendered pages and of raw HTML files, the panel in its frame, the anchor search |
 | `src/api-types.ts` | HTTP API types, shared with the CLI |
-| `cli/` | the TypeScript `share` CLI, `install.sh`, `build.ts` (bun binaries) |
+| `cli/` | the TypeScript `share` CLI, `install.sh`, `install.ps1` (Windows), `build.ts` (bun binaries) |
 | `bin/share` | the bash CLI of mb-shares, still served at `/_cli` |
 | `migrations/` | D1 schema |
 | `skill/SKILL.md` | the Claude Code skill |
@@ -130,7 +197,7 @@ account, through the GitHub environment `production`. Worker secrets:
 `bun x wrangler secret put <NAME> --env metabase` (`SESSION_SECRET`, `GOOGLE_CLIENT_SECRET`).
 
 CLI releases (`.github/workflows/release.yml`) put the CLI binaries and `SHA256SUMS` on a GitHub
-release `cli-v<semver>`, which install.sh downloads. After the deploy of a push to `main`, CI
+release `cli-v<semver>`, which install.sh and install.ps1 download. After the deploy of a push to `main`, CI
 releases the CLI when `cli/`, `src/api-types.ts` or `bun.lock` changed since the newest
 `cli-v<x.y.z>` tag. The new version is that tag plus a patch bump. For a minor or major bump, put
 a line `cli: minor` or `cli: major` in the pull request body or the commit message. A hand-pushed

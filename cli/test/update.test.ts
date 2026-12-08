@@ -7,8 +7,8 @@ import type { AddressInfo } from 'node:net'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { type Io, main, parseArgs, VERSION } from '../main'
 import {
-  binaryName, compareVersions, expectedSum, installCommand, releaseBase, sha256Hex, skillNotice, skillPath, skillStateFile,
-  stateFile, tooOld, updateNotice,
+  binaryName, compareVersions, expectedSum, installCommand, oldBinaryPath, releaseBase, replaceBinary, sha256Hex, skillNotice,
+  skillPath, skillStateFile, stateFile, tooOld, updateNotice,
 } from '../update'
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'share-update-'))
@@ -145,7 +145,10 @@ describe('release files', () => {
     expect(binaryName({}, 'linux', 'x64', no, no)).toBe('share-linux-x64')
     expect(binaryName({ SHARE_OS: 'Linux', SHARE_ARCH: 'aarch64' }, 'darwin', 'x64', no, no)).toBe('share-linux-arm64')
     expect(() => binaryName({}, 'linux', 'x64', no, () => true)).toThrow(/Alpine/)
-    expect(() => binaryName({}, 'win32', 'x64', no, no)).toThrow(/no binary for OS win32/)
+    expect(binaryName({}, 'win32', 'x64', no, no)).toBe('share-windows-x64.exe')
+    expect(binaryName({}, 'win32', 'arm64', no, no)).toBe('share-windows-x64.exe')
+    expect(binaryName({ SHARE_OS: 'Windows' }, 'linux', 'x64', no, () => true)).toBe('share-windows-x64.exe')
+    expect(() => binaryName({}, 'freebsd', 'x64', no, no)).toThrow(/no binary for OS freebsd/)
     expect(() => binaryName({}, 'linux', 'ia32', no, no)).toThrow(/no binary for CPU ia32/)
   })
 
@@ -163,6 +166,8 @@ describe('release files', () => {
     expect(releaseBase({})).toBe('https://github.com/metabase/shares/releases/latest/download')
     expect(installCommand('https://app.test', '/usr/local/bin', 'cli-v0.3.0'))
       .toBe('curl -fsSL https://app.test/install.sh | sudo env SHARE_INSTALL_DIR=/usr/local/bin SHARE_VERSION=cli-v0.3.0 sh')
+    expect(installCommand('https://app.test', 'C:\\Tools', 'cli-v0.3.0', 'win32'))
+      .toBe("$env:SHARE_INSTALL_DIR='C:\\Tools'; $env:SHARE_VERSION='cli-v0.3.0'; irm https://app.test/install.ps1 | iex   (in a PowerShell window opened as administrator)")
   })
 
   it('reads --version after update as the release to install, elsewhere as the version command', () => {
@@ -312,6 +317,23 @@ describe('share against version headers and a release directory', () => {
     } finally {
       chmodSync(dir, 0o755)
     }
+  })
+
+  // The Windows steps on this OS: the renames are the same; only that a
+  // running .exe cannot be removed is not.
+  it('moves the old binary aside before the rename on Windows and removes old binaries of earlier updates', () => {
+    const { dir, path } = installed()
+    writeFileSync(oldBinaryPath(path, 1), 'left by an earlier update')
+    expect(replaceBinary(path, Buffer.from('#!/bin/sh\necho "share 9.9.9"\n'), 'win32')).toBe('9.9.9')
+    expect(readFileSync(path, 'utf8')).toContain('share 9.9.9')
+    expect(readdirSync(dir)).toEqual(['share'])
+  })
+
+  it('keeps the old binary on Windows when the new one does not run', () => {
+    const { dir, path } = installed()
+    expect(() => replaceBinary(path, Buffer.from('#!/bin/sh\nexit 3\n'), 'win32')).toThrow(/does not run here/)
+    expect(readFileSync(path, 'utf8')).toContain('share 0.2.0')
+    expect(readdirSync(dir)).toEqual(['share'])
   })
 
   it('reports with --check and changes nothing', async () => {

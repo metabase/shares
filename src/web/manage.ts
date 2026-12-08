@@ -1,7 +1,7 @@
 // Web app pages to find and manage shares, on the app host (or
 // the combined host): the share page /_s/<slug> (attributes, views,
-// versions, files of a version, diffs, and the rename, transfer, delete
-// and title forms). D1+R2 store only: the KV store has no versions.
+// versions, files of a version, diffs, comment threads, and the rename,
+// transfer, delete and title forms). D1+R2 store only: the KV store has no versions.
 
 import type { Env } from '../env'
 import { isAdmin } from '../env'
@@ -12,6 +12,7 @@ import { INDEX_PAGES, canRead, isQueryStore, StoreError, type QueryStore, type S
 import type { Collection, ShareInfo, ShareManifest, VersionInfo, Visibility } from '../api-types'
 import { asText, changedSpan, hunks, lineDiff, type Op } from './diff'
 import { uploadToken, uploadUi } from './upload'
+import { COMMENT_STYLE, commentPost, commentSection, openCount } from './comments'
 
 // one old file shown as text; bigger files show their size only
 const MAX_SHOW = 1_000_000
@@ -57,7 +58,8 @@ export async function sharePage(url: URL, env: Env, store: ShareStore, email: st
   const diff = q.get('diff')?.match(/^(\d+)\.\.(\d+)$/)
   if (diff) detail = await diffSection(store, slug, self, Number(diff[1]), Number(diff[2]))
   else if (q.has('v')) detail = await versionSection(store, share, self, content, Number(q.get('v')), q.get('f'))
-  const live = detail ? null : await store.shareManifest(slug)
+  const man = await store.shareManifest(slug)
+  const live = detail ? null : man
   const paths = new Set(live?.files.map((f) => f.path) ?? [])
   const opens = INDEX_PAGES.some((p) => paths.has(p)) || share.fileCount === 1
 
@@ -71,16 +73,24 @@ export async function sharePage(url: URL, env: Env, store: ShareStore, email: st
     ? `<div class="meta"><span>Meta</span><pre>${esc(JSON.stringify(share.meta, null, 2))}</pre></div>` : ''
   const title = share.title || slug
   const n = share.fileCount
-  return page(title, `${STYLE}<div class="app sh">${nav(email, env, 'shares')}${q.has('moved') ? movedNotice(share.collection) : ''}${q.has('published') ? publishedNotice(q.get('published'), content) : ''}
+  const threads = await store.comments(slug)
+  const open = openCount(threads)
+  const comments = commentSection(threads, {
+    action: self, base: contentBase(url, env), slug, live: share.version, files: man?.files.map((f) => f.path) ?? [],
+    email, remove: manage ? 'any' : 'own',
+  })
+  return page(title, `${STYLE}${COMMENT_STYLE}<div class="app sh">${nav(email, 'shares')}${q.has('moved') ? movedNotice(share.collection) : ''}${q.has('published') ? publishedNotice(q.get('published'), content) : ''}
 <div class="top"><div><div class="ttl"><h1 title="${esc(title)}">${esc(title)}</h1>${
   share.visibility === 'private' ? privateTag : ''}</div>
 <p class="slugline">${slugLine(slug, share.collection)}</p>
 <p class="facts">${person(share.owner, true)}<span>${ACCESS[liveVis(share, env)]}</span><span>v${share.version}, ${n} file${n === 1 ? '' : 's'}, ${
-  bytes(share.totalBytes)}</span><span>Updated ${when(share.updatedAt)}</span></p></div>
+  bytes(share.totalBytes)}</span><span>Updated ${when(share.updatedAt)}</span>${
+  open ? `<a href="#comments">${open} open thread${open === 1 ? '' : 's'}</a>` : ''}</p></div>
 <div class="acts">${manage && store.commit ? uploadUi({ token: await uploadToken(env, email), mode: 'version', slug }) : ''}${copyLink(content)}${
   iconLink(`${content}_zip`, 'download', 'Download zip')}${iconLink('#details', 'gear', manage ? 'Details and settings' : 'Details')}${
   opens ? `<a class="btn pri" href="${esc(content)}">Open page</a>` : ''}</div></div>
 ${detail ? `<p class="sub"><a href="${self}">Live files</a></p>${detail}` : live ? folderView(live, content, hostKind(url, env), INDEX_PAGES.some((p) => paths.has(p))) : ''}
+${comments}
 <h2 id="details">Details</h2>
 <dl class="strip">
 <div><dt>Owner</dt><dd>${person(share.owner, true)}</dd></div>
@@ -410,13 +420,18 @@ export async function managePost(req: Request, url: URL, env: Env, store: ShareS
   const slug = decodeURIComponent(url.pathname.slice('/_s/'.length))
   const share = await store.share(slug)
   if (!share || !canRead(share, email)) return noShare()
-  if (!canManage(share, email, env)) return message('Forbidden', `Owned by ${esc(share.owner)}.`, 403)
+  const manage = canManage(share, email, env)
   let form: FormData
   try { form = await req.formData() } catch { return new Response('bad form\n', { status: 400 }) }
   const field = (k: string) => String(form.get(k) ?? '').trim()
   const back = (to = `/_s/${encodeURIComponent(slug)}`) => new Response(null, { status: 303, headers: { location: to } })
 
   try {
+    // every reader of the share writes comments; the other forms are for
+    // the owner and admins
+    const at = await commentPost(store, slug, field('action'), field, { email, remove: manage ? 'any' : 'own' })
+    if (at !== null) return back(`/_s/${encodeURIComponent(slug)}#${at}`)
+    if (!manage) return message('Forbidden', `Owned by ${esc(share.owner)}.`, 403)
     switch (field('action')) {
       case 'title':
         await store.setAttrs(slug, { title: field('title') || null }, email)

@@ -1,7 +1,7 @@
 // HTTP API of the Worker, for clients (the TS CLI). No imports: the
 // CLI imports this file without the Worker's runtime types.
 //
-// Every endpoint but /_cli, /_skill, /_install.sh and /_device/* takes
+// Every endpoint but /_cli, /_skill, /_install.sh, /_install.ps1 and /_device/* takes
 // `Authorization: Bearer <token>`. A missing, bad, expired or revoked token
 // gives 401 "unauthorized". Bodies are text unless noted. Errors are
 // text with a trailing newline: 400 (reserved path, bad slug, empty
@@ -22,6 +22,9 @@ export interface ApiEndpoints {
   // install script of the TS `share` binary (`curl -fsSL <app>/install.sh | sh`).
   // /install.sh on the app host, /_install.sh on every host.
   'GET /_install.sh': { response: string }
+  // the same for Windows PowerShell (`irm <app>/install.ps1 | iex`).
+  // /install.ps1 on the app host, /_install.ps1 on every host.
+  'GET /_install.ps1': { response: string }
   // without prefix: slugs of your shares (admin: all but the private and
   // unlisted shares of others), sorted.
   // with ?prefix=<slug>/ or <slug>/<dir>/: full paths of the files under it.
@@ -114,6 +117,20 @@ export interface ApiEndpoints {
   'GET /_api/shares/<slug>/versions': { response: VersionInfo[] }
   // files of the live version, or of ?version=<n>
   'GET /_api/shares/<slug>/manifest': { query: { version?: number }; response: ShareManifest }
+  // Comment threads of a share (D1+R2 store). Everyone who can read the
+  // share reads its threads, starts a thread, replies, resolves and reopens.
+  // Oldest thread first. ?path= gives the threads of one file ("" = the
+  // threads on the whole share); ?open=1 leaves out resolved threads.
+  'GET /_api/shares/<slug>/comments': { query: { path?: string; open?: '1' }; response: CommentThread[] }
+  // a new thread, or with `parent` a reply. 400 on a bad body, path, version
+  // or anchor, and when the share has COMMENT_LIMITS.perShare comments.
+  'POST /_api/shares/<slug>/comments': { body: CommentCreate; response: Comment }
+  // body: a new text, the author only. resolved: true resolves the thread,
+  // false opens it again; thread roots only.
+  'POST /_api/shares/<slug>/comments/<id>': { body: CommentUpdate; response: Comment }
+  // the author, the owner of the share, or admin. A deleted thread root
+  // stays in the list, without its text, while it has replies.
+  'DELETE /_api/shares/<slug>/comments/<id>': { response: { deleted: string } }
 }
 
 export interface TokenInfo {
@@ -139,10 +156,13 @@ export interface WhoAmI {
 }
 
 // A service token acts as agent:<name>: it is the created_by of its
-// versions, and the owner of the shares it makes unless on_behalf_of names a
+// versions, the author of its comments, and the owner of the shares it makes unless on_behalf_of names a
 // person. It can only publish (/_blobs, /_publish), read and delete shares,
-// and read and write collections, in scope, and GET /_api/whoami; other
-// routes give 403. Scopes:
+// read and write collections, and read and write comments, in scope, and
+// GET /_api/whoami; other routes give 403. Comments: it reads the threads of
+// a share it can read; it posts, edits its own, resolves and reopens with
+// write scope on the share's collection; it deletes its own comments, and
+// every comment of a share that it owns. Scopes:
 // "read:<collection>" or "write:<collection>" (write implies read); a
 // trailing "*" matches any rest, "write:metareview/*". A share is in scope
 // when its collection is. "read:org" reads every share that is not private,
@@ -306,6 +326,61 @@ export interface ShareManifest {
   files: { path: string; sha256: string; size: number; contentType: string | null }[]
 }
 
+// Where a thread is in the text of a rendered page. The reader's client
+// finds the place again from these fields when the file changes.
+export interface CommentAnchor {
+  exact: string // the selected text
+  prefix?: string // the text before it
+  suffix?: string // the text after it
+  start?: number // offset of `exact` in the text of the page
+  heading?: string // the nearest heading above it
+}
+
+export interface Comment {
+  id: string
+  share: string
+  path: string // a file of the share; "" = the whole share
+  version: number // the version of the share the comment was written on
+  parent: string | null // the thread root of a reply
+  // an email, or agent:<name> for a service token
+  author: string
+  body: string // "" when deleted
+  anchor: CommentAnchor | null // thread roots only
+  createdAt: number // ms since epoch
+  editedAt: number | null
+  // thread roots only
+  resolvedAt: number | null
+  resolvedBy: string | null
+  deleted: boolean
+}
+
+// a thread root with its replies, oldest first; deleted replies are left out
+export interface CommentThread extends Comment {
+  replies: Comment[]
+}
+
+export interface CommentCreate {
+  body: string
+  // a reply to this thread root; path, version and anchor are then refused
+  parent?: string
+  path?: string // default ""; else a file of `version`
+  version?: number // default the live version; a complete version
+  anchor?: CommentAnchor
+}
+
+// at least one field
+export interface CommentUpdate {
+  body?: string
+  resolved?: boolean
+}
+
+export const COMMENT_LIMITS = {
+  body: 10000, // characters
+  exact: 1000,
+  context: 300, // prefix, suffix and heading, each
+  perShare: 2000, // comments of one share, deleted ones included
+} as const
+
 export interface PublishResponse {
   slug: string
   version: number
@@ -326,7 +401,7 @@ export interface ViewLine {
 
 // one line of GET /_audit: tab-separated ISO time, actor email, action
 // (visibility.private, visibility.org, visibility.public, share.listed,
-// share.unlisted, share.rename,
+// share.unlisted, share.rename, comment.delete,
 // ...), share slug
 export interface AuditLine {
   at: string

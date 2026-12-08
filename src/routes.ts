@@ -9,11 +9,14 @@ import { serviceApi } from './api/service'
 import { tokensApi } from './api/tokens'
 import CLI_SH from '../bin/share' // text module (wrangler.toml rules)
 import INSTALL_SH from '../cli/install.sh'
+import INSTALL_PS1 from '../cli/install.ps1'
 import { approvePath, deviceApi, formPost } from './web/tokens'
 import { serve } from './web/serve'
 import { managePost } from './web/manage'
 import { isUpload, upload } from './web/upload'
+import { isPanel, panelCsp, panelLogin, panelPage, panelPost } from './web/panel'
 import { notFound } from './render/page'
+import { RAW_CLIENT_PATH, rawClient } from './render/raw-comments'
 import { baseSlug, storeFor, type ShareStore } from './store'
 import { appBase, contentBase } from './origins'
 
@@ -43,11 +46,23 @@ async function apiRoutes(req: Request, url: URL, env: Env, store: ShareStore) {
   return await tokensApi(req, url, env, who) ?? cli(req, url, env, store, who.email)
 }
 
-// install.sh with the origin that served it as the default app URL, so
-// `share login` after the install talks to the same deploy
-const installScript = (url: URL, env: Env) =>
-  new Response(INSTALL_SH.replaceAll('__APP_URL__', appBase(url, env) || url.origin),
-    { headers: { 'content-type': 'text/x-shellscript; charset=utf-8' } })
+// install.sh (macOS, Linux) and install.ps1 (Windows) with the origin that
+// served them as the default app URL, so `share login` after the install
+// talks to the same deploy
+const INSTALL_SCRIPTS: Record<string, [string, string]> = {
+  'install.sh': [INSTALL_SH, 'text/x-shellscript; charset=utf-8'],
+  'install.ps1': [INSTALL_PS1, 'text/plain; charset=utf-8'],
+}
+const installScript = (name: string, url: URL, env: Env) => {
+  const [text, type] = INSTALL_SCRIPTS[name]
+  return new Response(text.replaceAll('__APP_URL__', appBase(url, env) || url.origin), { headers: { 'content-type': type } })
+}
+// the install script name of /<name> (prefix '/', app host only) or
+// /_<name> (prefix '/_', every host); null: no install script
+const installName = (path: string, prefix: '/' | '/_') => {
+  const name = path.startsWith(prefix) ? path.slice(prefix.length) : ''
+  return Object.hasOwn(INSTALL_SCRIPTS, name) ? name : null
+}
 
 // Requests that need no bearer token and no session: the CLI scripts and
 // skill (the repo is public; `share login` needs the CLI first), and
@@ -56,7 +71,8 @@ async function open(req: Request, url: URL, env: Env): Promise<Response | null> 
   if (req.method === 'GET' && !env.PUBLIC) {
     if (url.pathname === '/_cli') return new Response(CLI_SH)
     if (url.pathname === '/_skill') return skillResponse()
-    if (url.pathname === '/_install.sh') return installScript(url, env)
+    const name = installName(url.pathname, '/_')
+    if (name) return installScript(name, url, env)
   }
   return deviceApi(req, url, env)
 }
@@ -84,6 +100,12 @@ function isNavigation(req: Request) {
   const dest = req.headers.get('sec-fetch-dest')
   return !(mode && mode !== 'navigate') && !(dest && dest !== 'document')
 }
+
+// A top-level document navigation, by the fetch metadata that a browser
+// sends. A request without them is not one: the bytes of a raw HTML file
+// change only for a reader who opens it as a page.
+const isDocument = (req: Request) => req.headers.get('sec-fetch-mode') === 'navigate'
+  && req.headers.get('sec-fetch-dest') === 'document'
 
 // A frame navigation that a same-site page started (the redirect from the
 // content host keeps sec-fetch-site same-site). The answer is a redirect
@@ -155,7 +177,8 @@ export async function handle(req: Request, env: Env, ctx: ExecutionContext): Pro
   if (priv && !isNavigation(req)) return forbidden()
 
   const accept = req.headers.get('accept')
-  const res = await serve(url, email, env, store, accept, req.headers.get('sec-fetch-dest') === 'iframe')
+  const res = await serve(url, email, env, store, accept, req.headers.get('sec-fetch-dest') === 'iframe', false,
+    req.method === 'HEAD')
   recordView(ctx, store, key, email, res, req)
   return priv ? lockDown(res) : res
 }
@@ -173,6 +196,8 @@ export async function contentHost(req: Request, env: Env, ctx: ExecutionContext)
   }
 
   if (url.pathname === '/_auth') return acceptTicket(url, env)
+  // the comment client of raw HTML files: public code, no session
+  if (url.pathname === RAW_CLIENT_PATH && !env.PUBLIC) return rawClient(url)
 
   const key = keyOf(url)
   if (isPrivatePage(key)) return Response.redirect(`${app}/${key}`, 302)
@@ -184,7 +209,8 @@ export async function contentHost(req: Request, env: Env, ctx: ExecutionContext)
   }
 
   const accept = req.headers.get('accept')
-  const res = await serve(url, email, env, store, accept, req.headers.get('sec-fetch-dest') === 'iframe')
+  const res = await serve(url, email, env, store, accept, req.headers.get('sec-fetch-dest') === 'iframe', isDocument(req),
+    req.method === 'HEAD')
   recordView(ctx, store, key, email, res, req)
   return res
 }
@@ -211,9 +237,43 @@ async function acceptTicket(url: URL, env: Env) {
 }
 
 // App host: API, login, tokens and the UI. Share content goes to the
-// content host. Every response refuses framing.
+// content host. Every response refuses framing, but the comment panel:
+// the content host frames it.
 export async function appHost(req: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
+  const url = new URL(req.url)
+  if (isPanel(url) && !env.PUBLIC) {
+    const res = await panel(req, url, env)
+    if (res.headers.has('content-security-policy')) return res
+    const out = new Response(res.body, res)
+    out.headers.set('content-security-policy', panelCsp(url, env))
+    return out
+  }
   return lockDown(await appRoutes(req, env, ctx))
+}
+
+// /_c/<slug>: the comment panel, a document for a frame in a rendered page
+// of the content host. GET answers only a frame navigation that a
+// same-site page started (the content page, or the panel itself after a
+// post). POST is a form of the panel in its frame: the Origin must be this
+// origin, so no other page can submit it.
+async function panel(req: Request, url: URL, env: Env): Promise<Response> {
+  const store = storeFor(env)
+  if (req.method === 'POST') {
+    const site = req.headers.get('sec-fetch-site')
+    const dest = req.headers.get('sec-fetch-dest')
+    if (req.headers.get('origin') !== url.origin || (site && site !== 'same-origin') || (dest && dest !== 'iframe')) return forbidden()
+    const email = await sessionEmail(req, env, COOKIE.app)
+    if (!email) return new Response('not signed in; reload the page\n', { status: 401 })
+    return panelPost(req, url, env, store, email)
+  }
+  if (req.method !== 'GET') return forbidden()
+  // opened as a page of its own: the share page has the same threads
+  if (req.headers.get('sec-fetch-dest') === 'document' && isNavigation(req)) {
+    return Response.redirect(`${url.origin}/_s/${url.pathname.slice('/_c/'.length)}#comments`, 302)
+  }
+  if (!isFrameLogin(req)) return forbidden()
+  const email = await sessionEmail(req, env, COOKIE.app)
+  return email ? panelPage(url, env, store, email) : panelLogin(url, env)
 }
 
 async function appRoutes(req: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
@@ -226,7 +286,8 @@ async function appRoutes(req: Request, env: Env, ctx?: ExecutionContext): Promis
 
   const pub = await open(req, url, env)
   if (pub) return pub
-  if (url.pathname === '/install.sh' && req.method === 'GET' && !env.PUBLIC) return installScript(url, env)
+  const install = req.method === 'GET' && !env.PUBLIC && installName(url.pathname, '/')
+  if (install) return installScript(install, url, env)
   if (isFormPost(req, url, env)) return form(req, url, env, await sessionEmail(req, env, COOKIE.app))
   if (isUpload(req, url, env)) return upload(req, url, env, store, await sessionEmail(req, env, COOKIE.app))
   if (isApi(req, url)) return api(req, url, env, store, ctx)
@@ -265,5 +326,6 @@ async function appRoutes(req: Request, env: Env, ctx?: ExecutionContext): Promis
     })
   }
 
-  return serve(url, email, env, store, req.headers.get('accept'), req.headers.get('sec-fetch-dest') === 'iframe')
+  return serve(url, email, env, store, req.headers.get('accept'), req.headers.get('sec-fetch-dest') === 'iframe', false,
+    req.method === 'HEAD')
 }

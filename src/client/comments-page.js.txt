@@ -1,0 +1,40 @@
+// The comment drawer of a rendered share page: the elements and styles are
+// in the page (src/render/page.ts). It runs after comments-core.js.txt, in
+// the same function.
+
+var box = document.getElementById('cmd')
+if (box && document.getElementById('doc') && window.top === window) (function () {
+  var doc = document.getElementById('doc')
+  var btn = document.getElementById('cmb'), selBtn = document.getElementById('cmsel')
+  cmStart({
+    src: box.dataset.src,
+    box: box,
+    btn: btn,
+    closeBtn: document.getElementById('cmd-x'),
+    selBtn: selBtn,
+    doc: function () { return doc },
+    watch: doc,
+    // not the controls that the page script adds, and not diagrams (their
+    // source block changes to a drawing after the load)
+    skip: function (el) {
+      if (el.closest('.anchor,button,.cprow,script,style,.mermaid,.reladraw')) return true
+      var pre = el.closest('pre')
+      return !!pre && !!pre.querySelector('code.language-mermaid,code.language-reladraw')
+    },
+    hl: 'cm',
+    theme: true,
+    isOpen: function () { return document.documentElement.classList.contains('cmo') },
+    setOpen: function (on) { document.documentElement.classList.toggle('cmo', on) },
+    count: function (n) { btn.textContent = 'comments' + (n ? ' ' + n : '') },
+    sel: function (last) {
+      selBtn.hidden = !last
+      if (!last) return
+      var left = Math.min(last.right + window.scrollX, window.scrollX + document.documentElement.clientWidth - selBtn.offsetWidth - 8)
+      selBtn.style.left = Math.max(window.scrollX + 4, left) + 'px'
+      selBtn.style.top = (last.bottom + window.scrollY + 6) + 'px'
+    },
+    // the auto-refresh of the page waits while a comment is in work
+    draft: function (on) { window.__cmDraft = on },
+    dynamic: false,
+  })
+})()

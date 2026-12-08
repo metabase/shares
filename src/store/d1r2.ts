@@ -4,16 +4,18 @@
 //   D1 versions, files  one row set per publish; 'pending' until committed
 //   D1 views            view log
 //   D1 collections, share_meta  collections and free-form share metadata
+//   D1 comments         comment threads of a share
 //
 // A publish never touches the live version. It fills a new version, then
 // one D1 batch (a transaction) marks it complete and moves current_version.
 
 import type { Env } from '../env'
 import { INDEX_PAGES, VISIBILITIES, baseSlug, pinned, StoreError } from './types'
-import type { ImportRequest, ImportResponse } from '../api-types'
+import { COMMENT_LIMITS } from '../api-types'
+import type { CommentAnchor, ImportRequest, ImportResponse } from '../api-types'
 import type {
-  Access, AuditEntry, Collection, CollectionUpdate, CommitFile, Manifest, QueryStore, ShareAttrs, ShareFilter, ShareInfo,
-  ShareManifest, ShareStore, ShareSummary, VersionInfo, ViewLog, Visibility,
+  Access, AuditEntry, Comment, CommentCreate, CommentThread, Collection, CollectionUpdate, CommitFile, Manifest, QueryStore, ShareAttrs, ShareFilter, ShareInfo,
+  OwnerActivity, ShareManifest, ShareStore, ShareSummary, VersionInfo, ViewLog, Visibility,
 } from './types'
 
 const SHA = /^[0-9a-f]{64}$/
@@ -151,6 +153,52 @@ const PINNED_VERSION = `SELECT f.path, f.sha256, v.created_at, s.owner FROM vers
   JOIN files f ON f.share = v.share AND f.version = v.version
   WHERE v.share = ?1 AND v.version = ?2 AND v.state = 'complete'`
 
+interface CommentRow {
+  id: string; share: string; path: string; version: number; parent: string | null; author: string; body: string
+  anchor: string | null; created_at: number; edited_at: number | null; resolved_at: number | null
+  resolved_by: string | null; deleted_at: number | null
+}
+
+const commentInfo = (r: CommentRow): Comment => ({
+  id: r.id, share: r.share, path: r.path, version: r.version, parent: r.parent, author: r.author, body: r.body,
+  anchor: r.anchor ? JSON.parse(r.anchor) as CommentAnchor : null, createdAt: r.created_at, editedAt: r.edited_at,
+  resolvedAt: r.resolved_at, resolvedBy: r.resolved_by, deleted: r.deleted_at !== null,
+})
+
+function commentBody(b: unknown) {
+  if (typeof b !== 'string' || !b.trim() || b.length > COMMENT_LIMITS.body) {
+    throw new StoreError(400, `bad body: text of at most ${COMMENT_LIMITS.body} characters`)
+  }
+  return b
+}
+
+// the anchor with its known fields only, as stored JSON text
+function anchorJson(a: unknown) {
+  if (a === undefined || a === null) return null
+  if (!isObject(a)) throw new StoreError(400, 'bad anchor: a JSON object')
+  const text = (k: 'exact' | 'prefix' | 'suffix' | 'heading', max: number) => {
+    const v = a[k]
+    if (v === undefined) return undefined
+    if (typeof v !== 'string' || v.length > max) throw new StoreError(400, `bad anchor.${k}: text of at most ${max} characters`)
+    return v
+  }
+  const exact = text('exact', COMMENT_LIMITS.exact)
+  if (!exact) throw new StoreError(400, 'bad anchor.exact: the selected text')
+  const { start } = a
+  if (start !== undefined && (!Number.isSafeInteger(start) || (start as number) < 0)) {
+    throw new StoreError(400, 'bad anchor.start: an offset')
+  }
+  return JSON.stringify({
+    exact, prefix: text('prefix', COMMENT_LIMITS.context), suffix: text('suffix', COMMENT_LIMITS.context),
+    start, heading: text('heading', COMMENT_LIMITS.context),
+  } satisfies Record<keyof CommentAnchor, unknown>)
+}
+
+const commentId = () => `c${[...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, '0')).join('')}`
+
+// SQL condition: the share ?1 has room for one more comment
+const COMMENT_ROOM = `(SELECT count(*) FROM comments WHERE share = ?1) < ${COMMENT_LIMITS.perShare}`
+
 export class D1R2Store implements ShareStore, QueryStore {
   constructor(private env: Env) {}
 
@@ -181,14 +229,20 @@ export class D1R2Store implements ShareStore, QueryStore {
       .bind(Date.now(), by, action, slug, detail ? JSON.stringify(detail) : null)
   }
 
-  private async blob(path: string) {
+  // the sha256 of a file: one D1 read, no R2 read
+  async fingerprint(path: string) {
     const [top, rest] = split(path)
     if (!rest) return null
     const pin = pinned(top)
     const row = await (pin
       ? this.db.prepare(`${PINNED_VERSION} AND f.path = ?3`).bind(pin.slug, pin.version, rest)
       : this.db.prepare(CURRENT_FILE).bind(top, rest)).first<{ sha256: string }>()
-    return row ? this.r2.get(blobKey(row.sha256)) : null
+    return row?.sha256 ?? null
+  }
+
+  private async blob(path: string) {
+    const sha = await this.fingerprint(path)
+    return sha ? this.r2.get(blobKey(sha)) : null
   }
 
   async getText(path: string) { return (await this.blob(path))?.text() ?? null }
@@ -494,7 +548,7 @@ export class D1R2Store implements ShareStore, QueryStore {
         ...(r.title ? { title: r.title } : {}), ...(r.collection ? { c: r.collection } : {}) }]))
   }
 
-  // Removes the share and (cascade) its versions, files, views and metadata,
+  // Removes the share and (cascade) its versions, files, views, metadata and comments,
   // then the blobs no other file row uses. Returns the live file count.
   // by: the audit row's actor; no audit row without it.
   async deleteShare(slug: string, by?: string) {
@@ -718,6 +772,7 @@ export class D1R2Store implements ShareStore, QueryStore {
           SELECT ?2, owner, title, collection, current_version, public, visibility, listed, created_at, ?3 FROM shares WHERE slug = ?1`)
           .bind(slug, to, Date.now()),
         move('versions', 'share'), move('files', 'share'), move('share_meta', 'share'), move('views', 'share'),
+        move('comments', 'share'),
         this.db.prepare('DELETE FROM shares WHERE slug = ?').bind(slug),
         this.db.prepare('DELETE FROM share_search WHERE slug = ?').bind(slug),
         ...this.reindex(to),
@@ -738,5 +793,158 @@ export class D1R2Store implements ShareStore, QueryStore {
       ...this.reindex(slug),
       this.auditRow(by, 'share.transfer', slug, { from, to }),
     ])
+  }
+
+  async comments(slug: string, filter: { path?: string; open?: boolean } = {}) {
+    const { results } = await this.db.prepare(`SELECT * FROM comments
+      WHERE share = ?1 AND (?2 IS NULL OR path = ?2) ORDER BY created_at, rowid`)
+      .bind(slug, filter.path ?? null).all<CommentRow>()
+    const threads = new Map<string, CommentThread>()
+    for (const r of results) if (!r.parent) threads.set(r.id, { ...commentInfo(r), replies: [] })
+    for (const r of results) if (r.parent && r.deleted_at === null) threads.get(r.parent)?.replies.push(commentInfo(r))
+    return [...threads.values()].filter((t) =>
+      (!t.deleted || t.replies.length) && !(filter.open && t.resolvedAt !== null))
+  }
+
+  async comment(slug: string, id: string) {
+    const r = await this.db.prepare('SELECT * FROM comments WHERE share = ? AND id = ?').bind(slug, id).first<CommentRow>()
+    return r ? commentInfo(r) : null
+  }
+
+  async addComment(slug: string, c: CommentCreate, author: string) {
+    if (!isObject(c)) throw new StoreError(400, 'bad comment')
+    const body = commentBody(c.body)
+    const id = commentId()
+    const now = Date.now()
+    if (c.parent !== undefined) {
+      if (typeof c.parent !== 'string') throw new StoreError(400, 'bad parent')
+      if (c.path !== undefined || c.version !== undefined || c.anchor !== undefined) {
+        throw new StoreError(400, 'a reply takes no path, version or anchor')
+      }
+      const p = await this.comment(slug, c.parent)
+      if (!p || p.deleted) throw new StoreError(404, 'parent not found')
+      if (p.parent) throw new StoreError(400, 'bad parent: a reply')
+      // path of the root; version: the live one
+      const [, ins] = await this.db.batch([
+        this.ensureUser(author),
+        this.db.prepare(`INSERT INTO comments (id, share, path, version, parent, author, body, created_at)
+          SELECT ?2, p.share, p.path, s.current_version, p.id, ?4, ?5, ?6 FROM comments p JOIN shares s ON s.slug = p.share
+          WHERE p.share = ?1 AND p.id = ?3 AND p.deleted_at IS NULL AND s.current_version IS NOT NULL AND ${COMMENT_ROOM}`)
+          .bind(slug, id, c.parent, author, body, now),
+      ])
+      if (!ins.meta.changes) throw await this.noRoom(slug)
+      return (await this.comment(slug, id))!
+    }
+
+    const path = c.path ?? ''
+    if (typeof path !== 'string' || (path !== '' && !validPath(path))) throw new StoreError(400, 'bad path')
+    if (c.version !== undefined && (!Number.isSafeInteger(c.version) || c.version < 1)) throw new StoreError(400, 'bad version')
+    const anchor = anchorJson(c.anchor)
+    if (anchor && !path) throw new StoreError(400, 'an anchor needs a path')
+    const v = await this.db.prepare(`SELECT v.version, (?3 = '' OR EXISTS (SELECT 1 FROM files f
+        WHERE f.share = v.share AND f.version = v.version AND f.path = ?3)) AS has_path
+      FROM shares s JOIN versions v ON v.share = s.slug AND v.version = coalesce(?2, s.current_version) AND v.state = 'complete'
+      WHERE s.slug = ?1 AND s.current_version IS NOT NULL AND v.version <= s.current_version`)
+      .bind(slug, c.version ?? null, path).first<{ version: number; has_path: number }>()
+    if (!v) throw new StoreError(c.version === undefined ? 404 : 400, c.version === undefined ? 'not found' : 'bad version')
+    if (!v.has_path) throw new StoreError(400, `bad path: no such file in version ${v.version}`)
+    const [, ins] = await this.db.batch([
+      this.ensureUser(author),
+      this.db.prepare(`INSERT INTO comments (id, share, path, version, author, body, anchor, created_at)
+        SELECT ?2, ?1, ?3, ?4, ?5, ?6, ?7, ?8 WHERE ${COMMENT_ROOM}`)
+        .bind(slug, id, path, v.version, author, body, anchor, now),
+    ])
+    if (!ins.meta.changes) throw await this.noRoom(slug)
+    return (await this.comment(slug, id))!
+  }
+
+  // why a guarded comment insert added no row
+  private async noRoom(slug: string) {
+    const r = await this.db.prepare(`SELECT ${COMMENT_ROOM} AS room`).bind(slug).first<{ room: number }>()
+    return r?.room
+      ? new StoreError(404, 'not found')
+      : new StoreError(400, `too many comments: at most ${COMMENT_LIMITS.perShare} per share`)
+  }
+
+  // the comment after an update that must change one live row
+  private async changed(slug: string, id: string, stmt: D1PreparedStatement) {
+    const r = await stmt.run()
+    if (!r.meta.changes) throw new StoreError(404, 'not found')
+    return (await this.comment(slug, id))!
+  }
+
+  async editComment(slug: string, id: string, body: string) {
+    return this.changed(slug, id, this.db.prepare(`UPDATE comments SET body = ?3, edited_at = ?4
+      WHERE share = ?1 AND id = ?2 AND deleted_at IS NULL`).bind(slug, id, commentBody(body), Date.now()))
+  }
+
+  // A deleted root is still a thread while it has a live reply: the list
+  // shows it. A thread that is already in the wanted state keeps its
+  // resolved_at and resolved_by.
+  async resolveComment(slug: string, id: string, by: string | null) {
+    const c = await this.comment(slug, id)
+    if (!c || (c.deleted && (c.parent || !(await this.hasLiveReply(id))))) throw new StoreError(404, 'not found')
+    if (c.parent) throw new StoreError(400, 'not a thread: resolve the first comment')
+    if ((c.resolvedAt !== null) === (by !== null)) return c
+    return this.changed(slug, id, this.db.prepare(`UPDATE comments SET resolved_at = ?3, resolved_by = ?4
+      WHERE share = ?1 AND id = ?2`).bind(slug, id, by === null ? null : Date.now(), by))
+  }
+
+  private async hasLiveReply(id: string) {
+    return (await this.db.prepare('SELECT 1 FROM comments WHERE parent = ? AND deleted_at IS NULL LIMIT 1').bind(id).first()) !== null
+  }
+
+  async deleteComment(slug: string, id: string, by: string) {
+    const c = await this.comment(slug, id)
+    if (!c || c.deleted) throw new StoreError(404, 'not found')
+    await this.db.batch([
+      this.auditRow(by, 'comment.delete', slug, { id, author: c.author }),
+      this.db.prepare(`UPDATE comments SET body = '', anchor = NULL, deleted_at = ?3
+        WHERE share = ?1 AND id = ?2 AND deleted_at IS NULL`).bind(slug, id, Date.now()),
+    ])
+  }
+
+  async openThreads(slugs: string[]) {
+    if (!slugs.length) return new Map<string, number>()
+    const { results } = await this.db.prepare(`SELECT c.share, count(*) AS n FROM comments c
+      WHERE c.share IN (SELECT value FROM json_each(?1)) AND c.parent IS NULL AND c.resolved_at IS NULL
+        AND (c.deleted_at IS NULL OR EXISTS (SELECT 1 FROM comments r WHERE r.parent = c.id AND r.deleted_at IS NULL))
+      GROUP BY c.share`).bind(JSON.stringify(slugs)).all<{ share: string; n: number }>()
+    return new Map(results.map((r) => [r.share, r.n]))
+  }
+
+  async activity(now = Date.now()) {
+    const live = `WITH s AS (SELECT slug, owner, current_version FROM shares
+      WHERE current_version IS NOT NULL AND visibility != 'private')`
+    const [owners, totals] = await this.db.batch([
+      this.db.prepare(`${live},
+        base AS (SELECT s.owner, count(*) AS shares, sum(v.file_count) AS files FROM s
+          JOIN versions v ON v.share = s.slug AND v.version = s.current_version GROUP BY s.owner),
+        p AS (SELECT s.owner, count(*) AS pushes FROM s JOIN versions v ON v.share = s.slug
+          WHERE v.state = 'complete' GROUP BY s.owner),
+        w AS (SELECT s.owner, sum(w.n) AS views, count(DISTINCT w.email) AS viewers FROM s
+          JOIN views w ON w.share = s.slug WHERE w.email != s.owner GROUP BY s.owner),
+        c AS (SELECT s.owner, count(*) AS comments FROM s JOIN comments c ON c.share = s.slug
+          WHERE c.author != s.owner AND c.deleted_at IS NULL GROUP BY s.owner)
+        SELECT base.owner, base.shares, base.files, coalesce(p.pushes, 0) AS pushes, coalesce(w.views, 0) AS views,
+          coalesce(w.viewers, 0) AS viewers, coalesce(c.comments, 0) AS comments
+        FROM base LEFT JOIN p USING (owner) LEFT JOIN w USING (owner) LEFT JOIN c USING (owner)
+        ORDER BY views DESC, base.shares DESC, base.owner`),
+      this.db.prepare(`${live}
+        SELECT (SELECT count(DISTINCT w.email) FROM s JOIN views w ON w.share = s.slug WHERE w.email != s.owner) AS viewers,
+          (SELECT count(DISTINCT v.created_by) FROM s JOIN versions v ON v.share = s.slug
+            WHERE v.state = 'complete' AND v.created_at >= ?1) AS publishers`).bind(now - 7 * 86_400_000),
+    ])
+    const rows = owners.results as OwnerActivity[]
+    const t = totals.results[0] as { viewers: number; publishers: number }
+    return {
+      owners: rows,
+      totals: {
+        shares: rows.reduce((a, r) => a + r.shares, 0),
+        views: rows.reduce((a, r) => a + r.views, 0),
+        viewers: t.viewers,
+        publishers: t.publishers,
+      },
+    }
   }
 }
