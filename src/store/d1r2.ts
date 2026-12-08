@@ -11,8 +11,8 @@
 
 import type { Env } from '../env'
 import { INDEX_PAGES, VISIBILITIES, baseSlug, pinned, StoreError } from './types'
-import { COMMENT_LIMITS } from '../api-types'
-import type { CommentAnchor, ImportRequest, ImportResponse } from '../api-types'
+import { CHECK_LIMITS, COMMENT_LIMITS } from '../api-types'
+import type { Check, CheckSet, CommentAnchor, ImportRequest, ImportResponse } from '../api-types'
 import type {
   Access, AuditEntry, Comment, CommentCreate, CommentThread, Collection, CollectionUpdate, CommitFile, Manifest, QueryStore, ShareAttrs, ShareFilter, ShareInfo,
   OwnerActivity, ShareManifest, ShareStore, ShareSummary, VersionInfo, ViewLog, Visibility,
@@ -198,6 +198,20 @@ const commentId = () => `c${[...crypto.getRandomValues(new Uint8Array(8))].map((
 
 // SQL condition: the share ?1 has room for one more comment
 const COMMENT_ROOM = `(SELECT count(*) FROM comments WHERE share = ?1) < ${COMMENT_LIMITS.perShare}`
+
+interface CheckRow { path: string; key: string; checked: number; changed_by: string; changed_at: number }
+
+const checkInfo = (r: CheckRow): Check => ({
+  path: r.path, key: r.key, checked: r.checked === 1, changedBy: r.changed_by, changedAt: r.changed_at,
+})
+
+// a key of one line, with no control characters
+function checkKey(k: unknown) {
+  if (typeof k !== 'string' || !k.trim() || k !== k.trim() || k.length > CHECK_LIMITS.key || /[\u0000-\u001f\u007f]/.test(k)) {
+    throw new StoreError(400, `bad key: one line of at most ${CHECK_LIMITS.key} characters`)
+  }
+  return k
+}
 
 export class D1R2Store implements ShareStore, QueryStore {
   constructor(private env: Env) {}
@@ -772,7 +786,7 @@ export class D1R2Store implements ShareStore, QueryStore {
           SELECT ?2, owner, title, collection, current_version, public, visibility, listed, created_at, ?3 FROM shares WHERE slug = ?1`)
           .bind(slug, to, Date.now()),
         move('versions', 'share'), move('files', 'share'), move('share_meta', 'share'), move('views', 'share'),
-        move('comments', 'share'),
+        move('comments', 'share'), move('checks', 'share'),
         this.db.prepare('DELETE FROM shares WHERE slug = ?').bind(slug),
         this.db.prepare('DELETE FROM share_search WHERE slug = ?').bind(slug),
         ...this.reindex(to),
@@ -902,6 +916,38 @@ export class D1R2Store implements ShareStore, QueryStore {
       this.db.prepare(`UPDATE comments SET body = '', anchor = NULL, deleted_at = ?3
         WHERE share = ?1 AND id = ?2 AND deleted_at IS NULL`).bind(slug, id, Date.now()),
     ])
+  }
+
+  async checks(slug: string, path?: string) {
+    if (!await this.owner(slug)) throw new StoreError(404, 'not found')
+    const { results } = await this.db.prepare(`SELECT * FROM checks WHERE share = ?1 AND (?2 IS NULL OR path = ?2)
+      ORDER BY path, changed_at, key`).bind(slug, path ?? null).all<CheckRow>()
+    return results.map(checkInfo)
+  }
+
+  async setCheck(slug: string, c: CheckSet, by: string) {
+    if (!isObject(c)) throw new StoreError(400, 'bad check')
+    const key = checkKey(c.key)
+    if (typeof c.checked !== 'boolean') throw new StoreError(400, 'bad checked: true or false')
+    const { path } = c
+    if (!validPath(path)) throw new StoreError(400, 'bad path')
+    const f = await this.db.prepare(`SELECT EXISTS (SELECT 1 FROM files f WHERE f.share = s.slug
+        AND f.version = s.current_version AND f.path = ?2) AS has_path
+      FROM shares s WHERE s.slug = ?1 AND s.current_version IS NOT NULL`).bind(slug, path).first<{ has_path: number }>()
+    if (!f) throw new StoreError(404, 'not found')
+    if (!f.has_path) throw new StoreError(400, 'bad path: no such file in the live version')
+    // a new box only while the share has room; a stored box always changes
+    const ins = await this.db.prepare(`INSERT INTO checks (share, path, key, checked, changed_by, changed_at)
+        SELECT ?1, ?2, ?3, ?4, ?5, ?6
+        WHERE EXISTS (SELECT 1 FROM checks WHERE share = ?1 AND path = ?2 AND key = ?3)
+          OR (SELECT count(*) FROM checks WHERE share = ?1) < ${CHECK_LIMITS.perShare}
+        ON CONFLICT (share, path, key) DO UPDATE SET checked = excluded.checked,
+          changed_by = excluded.changed_by, changed_at = excluded.changed_at`)
+      .bind(slug, path, key, c.checked ? 1 : 0, by, Date.now()).run()
+    if (!ins.meta.changes) throw new StoreError(400, `too many checkboxes: at most ${CHECK_LIMITS.perShare} per share`)
+    const r = await this.db.prepare('SELECT * FROM checks WHERE share = ? AND path = ? AND key = ?')
+      .bind(slug, path, key).first<CheckRow>()
+    return checkInfo(r!)
   }
 
   async openThreads(slugs: string[]) {

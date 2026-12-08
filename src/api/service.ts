@@ -11,6 +11,7 @@ import type { CommitFile, QueryStore, ShareAttrs, ShareInfo, ShareStore } from '
 import type { ServiceCaller } from '../tokens'
 import { revokeServiceToken } from '../tokens'
 import { badSlug, publishResponse } from './cli'
+import { checksApi } from './checks'
 import { commentsApi } from './comments'
 
 type Access = 'read' | 'write'
@@ -170,6 +171,7 @@ async function dispatch(req: Request, url: URL, env: Env, store: ShareStore & Qu
       return commentsApi(req, url, store, slug, extra[0],
         { author: who.agent, write, deleteAny: write && share.owner === viewer })
     }
+    if (sub === 'checks') return checksApi(req, url, store, slug, { author: who.agent, write: can('write', share.collection) })
     if (sub === undefined && req.method === 'POST') {
       const attrs = await body<ShareAttrs>(req)
       if (!can('write', share.collection)

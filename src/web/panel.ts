@@ -6,12 +6,19 @@
 // put the frame under other content and take a click of the reader
 // (clickjacking). For that reason the panel has no delete; the share page
 // has it.
+//
+// The panel also keeps the shared state of the checkboxes of its file
+// (task list items, and HTML checkboxes with data-share-check). The page
+// sends a change of a box to the panel; the panel saves it with a fetch()
+// of its own origin. Script of the share can send such a change too: it
+// can set the boxes of its own file in the name of the reader, and nothing
+// else.
 
 import { COMMENT_LIMITS } from '../api-types'
 import type { Env } from '../env'
 import { contentBase } from '../origins'
 import { THEME_CSS, esc } from '../render/page'
-import { canRead, isQueryStore, StoreError, type ShareStore } from '../store'
+import { canRead, isQueryStore, StoreError, type Check, type ShareStore } from '../store'
 import { COMMENT_STYLE, commentPanel, commentPost, openCount } from './comments'
 import { STYLE_CSS } from './shell'
 import PANEL_JS from '../client/comments-panel.js.txt' // text module
@@ -25,7 +32,7 @@ const slugOf = (url: URL) => decodeURIComponent(url.pathname.slice('/_c/'.length
 // Only the content host frames the panel. With a nonce, only the script of
 // the panel runs in it.
 export function panelCsp(url: URL, env: Env, nonce?: string) {
-  return `frame-ancestors ${contentBase(url, env)}; default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'${
+  return `frame-ancestors ${contentBase(url, env)}; default-src 'none'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; base-uri 'none'${
     nonce ? `; script-src 'nonce-${nonce}'` : ''}`
 }
 
@@ -103,6 +110,7 @@ export async function panelPage(url: URL, env: Env, store: ShareStore, email: st
     open: openCount(threads),
     // the page needs the anchors only, not who wrote what
     threads: open.filter((t) => !t.deleted).map((t) => ({ id: t.id, anchor: t.anchor })),
+    checks: checkState(await store.checks(slug, path)),
   }
   return doc(url, env, `${commentPanel(threads, {
     action: self(url, slug, path, version), base: contentBase(url, env), slug, live: share.version,
@@ -112,8 +120,13 @@ export async function panelPage(url: URL, env: Env, store: ShareStore, email: st
 <script type="application/json" id="cm-data">${json(data)}</script>`)
 }
 
-// POST: a form of the panel. The caller has checked the Origin and the
-// session.
+// key -> [checked, changed by, changed at], for the data block and the
+// answer of a save
+const checkState = (list: Check[]) => Object.fromEntries(list.map((c) => [c.key, [c.checked, c.changedBy, c.changedAt]]))
+
+// POST: a form of the panel, or a checkbox save (action=check, a fetch()
+// of the panel script, answered with JSON). The caller has checked the
+// Origin and the session.
 export async function panelPost(req: Request, url: URL, env: Env, store: ShareStore, email: string) {
   if (!isQueryStore(store)) return noShare(url, env)
   const slug = slugOf(url)
@@ -123,6 +136,16 @@ export async function panelPost(req: Request, url: URL, env: Env, store: ShareSt
   try { form = await req.formData() } catch { return note(url, env, 'Bad form.', 400) }
   const field = (k: string) => String(form.get(k) ?? '').trim()
   const back = `${url.pathname}${url.search}`
+  if (field('action') === 'check') {
+    const path = url.searchParams.get('f') ?? ''
+    try {
+      await store.setCheck(slug, { path, key: field('key'), checked: field('checked') === '1' }, email)
+      return Response.json({ checks: checkState(await store.checks(slug, path)) })
+    } catch (e) {
+      if (!(e instanceof StoreError)) throw e
+      return Response.json({ error: e.message, checks: checkState(await store.checks(slug, path)) }, { status: e.status })
+    }
+  }
   try {
     // remove none: the panel deletes nothing
     const at = await commentPost(store, slug, field('action'), field, { email, remove: 'none' })

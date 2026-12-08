@@ -254,14 +254,15 @@ export async function appHost(req: Request, env: Env, ctx?: ExecutionContext): P
 // /_c/<slug>: the comment panel, a document for a frame in a rendered page
 // of the content host. GET answers only a frame navigation that a
 // same-site page started (the content page, or the panel itself after a
-// post). POST is a form of the panel in its frame: the Origin must be this
-// origin, so no other page can submit it.
+// post). POST is a form of the panel in its frame, or a fetch() of its
+// script: the Origin must be this origin, so no other page can submit it.
 async function panel(req: Request, url: URL, env: Env): Promise<Response> {
   const store = storeFor(env)
   if (req.method === 'POST') {
     const site = req.headers.get('sec-fetch-site')
     const dest = req.headers.get('sec-fetch-dest')
-    if (req.headers.get('origin') !== url.origin || (site && site !== 'same-origin') || (dest && dest !== 'iframe')) return forbidden()
+    // dest empty: a checkbox save, a fetch() of the panel script
+    if (req.headers.get('origin') !== url.origin || (site && site !== 'same-origin') || (dest && dest !== 'iframe' && dest !== 'empty')) return forbidden()
     const email = await sessionEmail(req, env, COOKIE.app)
     if (!email) return new Response('not signed in; reload the page\n', { status: 401 })
     return panelPost(req, url, env, store, email)

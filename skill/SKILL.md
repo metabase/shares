@@ -155,6 +155,16 @@ and needs write scope on the share's collection; with read scope it only
 reads the threads. Edit and delete are in the web app (authors change their
 own comments; the share owner and admins delete any).
 
+Checkboxes are shared: when a reader checks a box, every other reader sees
+it checked. This applies to markdown task lists (`- [ ] item`) and to HTML
+checkboxes that have a key: `<input type="checkbox" data-share-check="KEY">`.
+Give a key that stays the same in later versions (a finding id, not a
+position), because the state follows the key. Use it for checklists that
+people work through, such as findings to fix or steps to do. Do not put the
+attribute on UI controls such as filters. To read the state:
+`share api shares/<slug>/checks` (only the boxes that someone changed;
+the others have the state of the file).
+
 ## Collections and metadata
 
 Agent systems publish runs into collections with metadata, then query them.

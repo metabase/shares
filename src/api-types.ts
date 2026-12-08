@@ -131,6 +131,14 @@ export interface ApiEndpoints {
   // the author, the owner of the share, or admin. A deleted thread root
   // stays in the list, without its text, while it has replies.
   'DELETE /_api/shares/<slug>/comments/<id>': { response: { deleted: string } }
+  // The checkboxes that the readers of a share check together (D1+R2
+  // store): task list items of markdown files and the HTML checkboxes with
+  // a data-share-check attribute. Only the boxes that a reader changed;
+  // the others have the state of the file. ?path= gives one file.
+  'GET /_api/shares/<slug>/checks': { query: { path?: string }; response: Check[] }
+  // Everyone who can read the share sets a box. 400 on a bad path or key,
+  // and when the share has CHECK_LIMITS.perShare boxes.
+  'POST /_api/shares/<slug>/checks': { body: CheckSet; response: Check }
 }
 
 export interface TokenInfo {
@@ -379,6 +387,29 @@ export const COMMENT_LIMITS = {
   exact: 1000,
   context: 300, // prefix, suffix and heading, each
   perShare: 2000, // comments of one share, deleted ones included
+} as const
+
+// The shared state of one checkbox of a share file. key: the text of a
+// markdown task list item (with " #2", " #3" for a second and third item
+// with the same text), or the data-share-check value of an HTML checkbox.
+export interface Check {
+  path: string
+  key: string
+  checked: boolean
+  // the last reader that changed it: an email, or agent:<name>
+  changedBy: string
+  changedAt: number // ms since epoch
+}
+
+export interface CheckSet {
+  path: string // a file of the live version
+  key: string
+  checked: boolean
+}
+
+export const CHECK_LIMITS = {
+  key: 200, // characters
+  perShare: 5000, // boxes of one share with a stored state
 } as const
 
 export interface PublishResponse {

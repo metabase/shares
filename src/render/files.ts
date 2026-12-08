@@ -1,9 +1,10 @@
 import type { Env } from '../env'
 import type { ShareStore } from '../store'
+import { CHECK_LIMITS } from '../api-types'
 import { CODE_LANGS, esc, page } from './page'
 import { withRawComments } from './raw-comments'
 
-import { marked } from 'marked'
+import { marked, type Tokens } from 'marked'
 import markedFootnote from 'marked-footnote'
 import { zipSync } from 'fflate'
 import CLI_SH from '../bin/share' // text module (wrangler.toml rules), served at /_cli
@@ -17,6 +18,38 @@ marked.use({
   walkTokens(t) {
     if (t.type === 'footnoteRef') t.label = fnLabel(t.label)
     if (t.type === 'footnotes') t.items.forEach((i: { label: string }) => { i.label = fnLabel(i.label) })
+  },
+})
+
+// Task list items get the key of their shared state (see migrations/0008_checks.sql):
+// the first line of the item's text, and " #2", " #3" for a second and third
+// item with the same text. The box stays disabled; the comment client
+// enables it when the shared state has loaded.
+type TaskItem = Tokens.ListItem & { shareKey?: string }
+let taskKey: string | undefined
+marked.use({
+  hooks: {
+    processAllTokens(tokens) {
+      const seen = new Map<string, number>()
+      marked.walkTokens(tokens, (t) => {
+        if (t.type !== 'list_item' || !t.task) return
+        const text = (t as TaskItem).text.split('\n')[0].replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, CHECK_LIMITS.key - 8) || '(empty)'
+        const n = (seen.get(text) ?? 0) + 1
+        seen.set(text, n)
+        ;(t as TaskItem).shareKey = n === 1 ? text : `${text} #${n}`
+      })
+      return tokens
+    },
+  },
+  renderer: {
+    // the default listitem renders the box first, with this.checkbox
+    listitem(item) { taskKey = (item as TaskItem).shareKey; return false },
+    checkbox({ checked }) {
+      const key = taskKey
+      taskKey = undefined
+      if (key === undefined) return false
+      return `<input type="checkbox" disabled data-share-check="${esc(key)}"${checked ? ' checked' : ''}>`
+    },
   },
 })
 

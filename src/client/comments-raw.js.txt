@@ -98,5 +98,6 @@ if (me && me.dataset.panel && window.top === window && document.body && document
     },
     draft: function () {},
     dynamic: true,
+    enable: false,
   })
 })()

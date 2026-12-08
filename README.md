@@ -65,7 +65,7 @@ of the share and admins delete any comment. A service token comments as `agent:<
 write scope on the share's collection (with read scope it reads the threads).
 
 Comments are written only on the app host, never from a share's own page: script in a share must
-not be able to post as its viewer.
+not be able to post as its viewer. (Shared checkboxes are the one exception, see below.)
 
 On a rendered page (markdown, code, CSV, JSON) a signed-in reader selects text and clicks
 **Comment**, or opens the **comments** button: a drawer shows the threads of the file. The drawer
@@ -119,6 +119,34 @@ limits `COMMENT_LIMITS` in [src/api-types.ts](src/api-types.ts)):
 | `DELETE /_api/shares/<slug>/comments/<id>` | the author, the owner of the share, or an admin. A deleted thread with replies stays in the list without its text |
 
 A share holds at most 2000 comments; a comment at most 10000 characters.
+
+## Shared checkboxes
+
+Checkboxes of a share have one state that every reader shares, like a checklist on a GitHub
+issue. A signed-in reader who can comment checks or unchecks a box, and the next reader sees the
+change; the box's tooltip says who changed it last and when. A box that nobody changed has the
+state of the file.
+
+- Markdown: every task list item (`- [ ] text`, `- [x] text`). Its key is the first line of its
+  text (`text #2`, `text #3` for more items with the same text), so the state stays across
+  versions while the text stays. Until the state loads, and for readers with no comment drawer
+  (anonymous, framed, combined host), the boxes are disabled.
+- HTML: only `<input type="checkbox" data-share-check="KEY">`. Other checkboxes of the page stay
+  as the page makes them. The comment client (see above) gives each marked box its state, also a
+  box that script of the page adds later, and sends the page `input` and `change` events for
+  each box it changes, so the page's own script sees the state. `--meta comments=off` turns this
+  off too.
+
+The state is saved through the comment panel of the file (a frame of the app host), not by the
+page. Script of a share can still ask the panel to set a box of its own file in the name of the
+reader; it cannot do anything else with the reader's session.
+
+| Route | What |
+| --- | --- |
+| `GET /_api/shares/<slug>/checks` | the boxes that a reader changed (`Check`): `path`, `key`, `checked`, `changedBy`, `changedAt`. `?path=<file>`: one file |
+| `POST /_api/shares/<slug>/checks` | `{path, key, checked}` sets a box. A service token needs write scope and sets it as `agent:<name>` |
+
+A share holds at most 5000 boxes with a stored state; a key has at most 200 characters.
 
 ## Claude Code skill
 
