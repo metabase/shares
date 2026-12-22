@@ -112,6 +112,26 @@
     })
   }
 
+  // Copy link of a comment. The panel has no toast: a tag next to the
+  // button shows the result.
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest && e.target.closest('button.cp')
+    if (!b) return
+    var p
+    try { p = navigator.clipboard.writeText(new URL(b.getAttribute('data-u'), location.href).href) } catch (err) { p = Promise.reject(err) }
+    var say = function (text) {
+      var old = b.parentElement.querySelector('.cm-cp')
+      if (old) old.remove()
+      var tag = document.createElement('span')
+      tag.className = 'cm-cp'
+      tag.setAttribute('role', 'status')
+      tag.textContent = text
+      b.before(tag)
+      setTimeout(function () { tag.remove() }, 1500)
+    }
+    p.then(function () { say('Link copied') }, function () { say('Could not copy') })
+  })
+
   // a click on the quote of a thread shows its place on the page
   document.addEventListener('click', function (e) {
     var q = e.target.closest && e.target.closest('article[data-t] .cm-q')

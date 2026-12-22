@@ -67,6 +67,17 @@ describe('comments on the share page', () => {
     expect((await html(`/_s/${top}`, BOB)).body).not.toContain('open thread')
   })
 
+  it('gives each comment and reply a copy button for its link, and a deleted comment none', async () => {
+    const top = await share()
+    const root = await store.addComment(top, { body: 'why?' }, BOB)
+    const reply = await store.addComment(top, { body: 'because', parent: root.id }, ANN)
+    const button = (id: string) => `data-u="/_s/${top}#cm-${id}" aria-label="Copy link"`
+    expect(await section(top, BOB)).toContain(button(root.id))
+    expect(await section(top, BOB)).toContain(button(reply.id))
+    await store.deleteComment(top, root.id, BOB)
+    expect(await section(top, BOB)).not.toContain(button(root.id))
+  })
+
   it('adds a thread on the whole share and on a file, and goes back to the new comment', async () => {
     const top = await share()
     const r = await submit(top, { action: 'comment', body: 'line one\r\nline two <b>', path: '' }, BOB)

@@ -40,6 +40,8 @@ function cmStart(ui) {
   }
   var frame = document.createElement('iframe')
   frame.title = 'Comments'
+  // the Copy link buttons of the panel
+  frame.allow = 'clipboard-write ' + APP
   var btn = ui.btn, doc = ui.doc()
 
   var ready = false, queue = []

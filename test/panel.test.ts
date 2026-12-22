@@ -179,6 +179,7 @@ describe('comment panel route', () => {
     const data = JSON.parse(body.match(/<script type="application\/json" id="cm-data">(.*?)<\/script>/)![1])
     expect(data.threads).toEqual([{ id: mine.id, anchor: { exact: 'some text', start: 4 } }])
     expect(data.open).toBe(1)
+    expect(body).toContain(`data-u="/_s/${top}#cm-${mine.id}" aria-label="Copy link"`)
     // links to share content open outside the frame
     expect(body).toContain(`<a href="${CONTENT}/${top}@1/index.md" target="_blank" rel="noopener">v1</a>`)
     expect(body).toContain(`<a href="/_s/${top}#comments" target="_blank" rel="noopener">`)
