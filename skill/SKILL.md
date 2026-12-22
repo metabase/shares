@@ -1,6 +1,6 @@
 ---
 name: mb-shares
-description: Publish files, dirs, or stdin to Metabase shares (shares.metabase.fyi, private to @metabase.com Google accounts) with the `share` CLI, read a pasted share link, pull a share's files back down, read and answer the comments on a share, or publish agent output into a collection with metadata. Use when the user wants to share a file/doc/report/code with coworkers, read/download an existing share or a shares.metabase.fyi / mb-shares URL someone sent, says "share this", "mb-shares", "publish this for the team", "address the comments on this share", or wants a private link viewable by @metabase.com Google accounts.
+description: Publish files, dirs, or stdin to Metabase shares (shares.metabase.fyi, private to @metabase.com Google accounts) with the `share` CLI, read a pasted share or comment link, pull a share's files back down, read and answer the comments on a share, or publish agent output into a collection with metadata. Use when the user wants to share a file/doc/report/code with coworkers, read/download an existing share or a shares.metabase.fyi / mb-shares URL someone sent, says "share this", "mb-shares", "publish this for the team", "address the comments on this share", or wants a private link viewable by @metabase.com Google accounts.
 ---
 
 # Metabase shares
@@ -129,6 +129,22 @@ share comment <url-or-slug> --reply <id> -m "text"   # reply to a thread
 share resolve <url-or-slug> <id>                # resolve a thread
 share reopen <url-or-slug> <id>                 # open it again
 ```
+
+A link `https://shares.metabase.fyi/<slug>/<file>?comment=<id>` or
+`https://app.shares.metabase.fyi/_s/<slug>#cm-<id>` ("Copy link" in the web
+app) names one comment. When the user gives you one, work on that thread
+only. Quote the link in the shell. It takes the place of the slug and the id:
+
+```bash
+share comments '<comment-link>'                 # that thread, also when resolved
+share comment '<comment-link>' -m "text"        # reply to it
+share resolve '<comment-link>'                  # resolve it (reopen: the same)
+```
+
+The link of a reply names its thread; the id in the link says which reply the
+user means. If the CLI answers that the share `_s` does not exist, or
+prints other threads too, it is too old: `share update`. To point the user at a comment, give them its `url` from
+`--json`.
 
 When the user asks you to address the comments on a share:
 

@@ -14,17 +14,25 @@ export interface LocalFile {
 }
 
 // A pasted share URL works anywhere a slug does: drop scheme://host/ and
-// the trailing /
+// the trailing /. The URL of the share page (/_s/<slug>) names its share.
 export function deslug(arg: string): string {
   let a = arg
   const i = a.indexOf('://')
   if (i >= 0) {
     a = a.slice(i + 3)
     const j = a.indexOf('/')
-    a = j >= 0 ? a.slice(j + 1) : ''
+    a = (j >= 0 ? a.slice(j + 1) : '').replace(/^_s\//, '')
   }
   a = a.replace(/[?#].*$/, '').replace(/\/+$/, '')
   return a.split('/').map((s) => { try { return decodeURIComponent(s) } catch { return s } }).join('/')
+}
+
+// The comment that a pasted link names: <app>/_s/<slug>#cm-<id>, or
+// <content>/<slug>/<file>?comment=<id>. The fragment of a file URL is a
+// heading of the page.
+export function linkedComment(arg: string): string | undefined {
+  if (!arg.includes('://')) return undefined
+  return /^[^:/]+:\/\/[^/]+\/_s\/[^#]*#cm-(.+)$/.exec(arg)?.[1] ?? /^[^?#]*\?(?:[^#]*&)?comment=([^&#]+)/.exec(arg)?.[1]
 }
 
 // file:// URLs (drag and drop, "Copy as URL") and paths relative to cwd

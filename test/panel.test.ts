@@ -179,9 +179,17 @@ describe('comment panel route', () => {
     const data = JSON.parse(body.match(/<script type="application\/json" id="cm-data">(.*?)<\/script>/)![1])
     expect(data.threads).toEqual([{ id: mine.id, anchor: { exact: 'some text', start: 4 } }])
     expect(data.open).toBe(1)
+    expect(body).toContain(`data-u="${CONTENT}/${top}/index.md?comment=${mine.id}" aria-label="Copy link"`)
     // links to share content open outside the frame
     expect(body).toContain(`<a href="${CONTENT}/${top}@1/index.md" target="_blank" rel="noopener">v1</a>`)
     expect(body).toContain(`<a href="/_s/${top}#comments" target="_blank" rel="noopener">`)
+  })
+
+  it('links a comment to the version that the reader sees when the live version does not have the file', async () => {
+    const top = await share()
+    const c = await store.addComment(top, { body: 'x', path: 'data.csv' }, BOB)
+    expect((await publish(top, { 'index.md': 'only this' }, await userToken(ANN))).status).toBe(200)
+    expect(await (await panel(`/_c/${top}?f=data.csv&v=1`, BOB)).text()).toContain(`data-u="${CONTENT}/${top}@1/data.csv?comment=${c.id}"`)
   })
 
   it('keeps comment text out of the data block as HTML', async () => {

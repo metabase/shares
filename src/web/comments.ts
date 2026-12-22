@@ -8,7 +8,7 @@ import { COMMENT_LIMITS } from '../api-types'
 import type { Comment, CommentAnchor, CommentThread } from '../api-types'
 import { esc } from '../render/page'
 import { StoreError, type QueryStore } from '../store'
-import { person, when } from './shell'
+import { copyLink, person, when } from './shell'
 
 export interface CommentView {
   // the URL that the forms post to
@@ -26,6 +26,9 @@ export interface CommentView {
   // the window that links to share content open in; the panel is in a
   // frame and gives "_blank"
   target?: string
+  // the URL of the page that shows the comments next to the text: Copy link
+  // then gives this page with ?comment=<id>. Default: the share page.
+  page?: string
 }
 
 // Put it before the section. All rules are under .cm.
@@ -39,6 +42,8 @@ export const COMMENT_STYLE = `<style>
   .cm-c{padding:.55rem .8rem;border-radius:8px}
   .cm-c+.cm-c{border-top:1px solid var(--border);border-radius:0;margin-left:1.2rem;padding-left:.6rem}
   .cm-h{display:flex;flex-wrap:wrap;align-items:center;gap:.2rem .7rem;font-size:.78rem;color:var(--muted);margin:0}
+  /* last in the line, also after the place tag that the panel script adds */
+  .cm-h .cp{order:1;margin:0 0 0 auto}
   .cm-h .who{color:var(--fg);font-size:.85rem;font-weight:500;overflow-wrap:anywhere}
   .cm-b{margin:.3rem 0 0;font-size:.9rem;white-space:pre-wrap;overflow-wrap:anywhere}
   .cm-q{margin:.4rem 0 0;padding:.15rem .7rem;border-left:3px solid var(--acc1);color:var(--muted);font-size:.85rem;
@@ -86,7 +91,7 @@ export function commentText(body: string) {
   return out + esc(body.slice(at))
 }
 
-const encPath = (p: string) => p.split('/').map(encodeURIComponent).join('/')
+export const encPath = (p: string) => p.split('/').map(encodeURIComponent).join('/')
 
 const form = (v: CommentView, action: string, body: string, cls = '', id = '') =>
   `<form method="post" action="${esc(v.action)}"${cls ? ` class="${cls}"` : ''}${id ? ` id="${id}"` : ''}><input type="hidden" name="action" value="${action}">${body}</form>`
@@ -107,8 +112,9 @@ function comment(c: Comment, v: CommentView) {
   const on = c.parent ? '' : `<span>on <a href="${esc(`${v.base}/${encodeURIComponent(v.slug)}@${c.version}/${encPath(c.path)}`)}"${
     v.target ? ` target="${v.target}" rel="noopener"` : ''}>v${c.version}</a>${
     c.version === v.live ? '' : ' <span class="tag">older version</span>'}</span>`
+  const link = copyLink(v.page ? `${v.page}?comment=${c.id}` : `/_s/${encodeURIComponent(v.slug)}#cm-${c.id}`)
   return `<div class="cm-c" id="cm-${esc(c.id)}"><p class="cm-h">${person(c.author)}${when(c.createdAt)}${
-    c.editedAt ? `<span title="${new Date(c.editedAt).toISOString()}">edited</span>` : ''}${on}</p>${
+    c.editedAt ? `<span title="${new Date(c.editedAt).toISOString()}">edited</span>` : ''}${on}${link}</p>${
     c.anchor ? `<blockquote class="cm-q">${esc(c.anchor.exact)}</blockquote>` : ''}
 <div class="cm-b">${commentText(c.body)}</div>${edit || del ? `<div class="cm-acts">${edit}${del}</div>` : ''}</div>`
 }

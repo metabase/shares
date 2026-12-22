@@ -3,7 +3,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { loadConfig, loginConfigPath, parseConfig, updateConfig } from '../config'
-import { collect, defaultName, deslug, localCopy, mirror } from '../files'
+import { collect, defaultName, deslug, linkedComment, localCopy, mirror } from '../files'
 import type { CommentThread } from '../../src/api-types'
 import { commentTarget, HELP, type Io, loginBase, main, parseArgs, setAttrs, threadText } from '../main'
 
@@ -122,13 +122,16 @@ describe('share comments, comment, resolve, reopen', () => {
     replies: [{ ...comment, id: 'c02', parent: 'c01', author: 'agent:bot', body: 'Fixed in v3', createdAt: Date.UTC(2026, 10, 30, 13) }],
   }
 
-  // a fake server that answers every request with `answer`
+  const link = 'https://app.test/_s/doc-a1#cm-'
+
+  // a fake server that answers every request with `answer`, or with what it
+  // returns for "<method> <path>"
   function run(argv: string[], answer: unknown = comment, stdin = '') {
     const reqs: { call: string; body?: unknown }[] = []
     vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
       const u = new URL(url)
       reqs.push({ call: `${init.method} ${u.pathname}${u.search}`, ...(init.body ? { body: JSON.parse(String(init.body)) } : {}) })
-      return Response.json(answer)
+      return Response.json(typeof answer === 'function' ? answer(reqs.at(-1)!.call) : answer)
     })
     const home = tmp()
     let stdout = ''
@@ -175,7 +178,9 @@ describe('share comments, comment, resolve, reopen', () => {
     ].join('\n'))
     const all = await run(['comments', 'doc-a1', '--file', 'notes/a.md', '--all', '--json'], [thread])
     expect(all.reqs).toEqual([{ call: 'GET /_api/shares/doc-a1/comments?path=notes%2Fa.md' }])
-    expect(JSON.parse(all.stdout)).toEqual([thread])
+    expect(JSON.parse(all.stdout)).toEqual([{
+      ...thread, url: `${link}c01`, replies: [{ ...thread.replies[0], url: `${link}c02` }],
+    }])
   })
 
   it('shows who resolved a thread, a thread on the whole share and a deleted root', () => {
@@ -201,7 +206,7 @@ describe('share comments, comment, resolve, reopen', () => {
     expect(file.stdout).toBe('started thread c01 on notes/a.md\n')
     const quote = await run(['comment', 'doc-a1', '--file', 'index.md', '--quote', 'the text', '-m', 'Why?', '--json'])
     expect(quote.reqs[0].body).toEqual({ body: 'Why?', path: 'index.md', anchor: { exact: 'the text' } })
-    expect(JSON.parse(quote.stdout)).toEqual(comment)
+    expect(JSON.parse(quote.stdout)).toEqual({ ...comment, url: `${link}c01` })
   })
 
   it('replies to a thread, with the text from stdin for -m -', async () => {
@@ -216,7 +221,35 @@ describe('share comments, comment, resolve, reopen', () => {
     expect(done.stdout).toBe('resolved c01\n')
     const again = await run(['reopen', 'doc-a1', 'c01', '--json'])
     expect(again.reqs[0].body).toEqual({ resolved: false })
-    expect(JSON.parse(again.stdout)).toEqual(comment)
+    expect(JSON.parse(again.stdout)).toEqual({ ...comment, url: `${link}c01` })
+  })
+
+  const list = { call: 'GET /_api/shares/doc-a1/comments' }
+  const other = { ...thread, id: 'c09', replies: [] }
+
+  it.each([`${link}c01`, `${link}c02`, 'https://shares.test/doc-a1/notes/a.md?comment=c02'])('prints only the thread of the comment link %s, open or resolved', async (url) => {
+    const r = await run(['comments', url], [other, { ...thread, resolvedAt: 1, resolvedBy: 'b@metabase.com' }])
+    expect(r.reqs).toEqual([list])
+    expect(r.stdout).toMatch(/^c01  resolved by b@metabase.com/)
+    expect(r.stdout).not.toContain('c09')
+  })
+
+  it.each(['c01', 'c02'])('replies to and resolves the thread of a comment link (%s)', async (id) => {
+    const post = (body: unknown) => (call: string) => (call.startsWith('GET') ? [other, thread] : { ...comment, ...(body as object) })
+    const reply = await run(['comment', link + id, '-m', 'Done'], post({ id: 'c03', parent: 'c01' }))
+    expect(reply.reqs).toEqual([list, { call: 'POST /_api/shares/doc-a1/comments', body: { body: 'Done', parent: 'c01' } }])
+    const done = await run(['resolve', link + id], post({}))
+    expect(done.reqs).toEqual([list, { call: 'POST /_api/shares/doc-a1/comments/c01', body: { resolved: true } }])
+  })
+
+  it('uses an id in the arguments before the id of the link', async () => {
+    expect((await run(['resolve', `${link}c02`, 'c09'])).reqs.map((q) => q.call)).toEqual(['POST /_api/shares/doc-a1/comments/c09'])
+    expect((await run(['comment', `${link}c02`, '--reply', 'c09', '-m', 'x'])).reqs[0].body).toEqual({ body: 'x', parent: 'c09' })
+  })
+
+  it('writes nothing when the comment of the link is not there', async () => {
+    const r = await run(['resolve', `${link}gone`], [thread])
+    expect(r).toMatchObject({ code: 1, stderr: 'share: no comment gone on doc-a1 (deleted?)\n', reqs: [list] })
   })
 
   it.each([
@@ -227,6 +260,9 @@ describe('share comments, comment, resolve, reopen', () => {
     { args: ['comment', 'doc-a1', '-m', '-'], error: /the comment is empty/ },
     { args: ['comment', 'doc-a1', '--quote', 'x', '-m', 'text'], error: /name the file/ },
     { args: ['comment', 'doc-a1', '--reply', 'c01', '--file', 'a.md', '-m', 'text'], error: /leave out --file and --quote/ },
+    { args: ['comment', 'https://app.test/_s/doc-a1#cm-c01', '--file', 'a.md', '-m', 'text'], error: /leave out --file and --quote/ },
+    { args: ['comments', 'https://app.test/_s/doc-a1#cm-c01', '--file', 'a.md'], error: /leave out --file/ },
+    { args: ['rm', 'https://app.test/_s/doc-a1#cm-c01'], error: /deletes a whole share/ },
     { args: ['resolve', 'doc-a1'], error: /usage: share resolve <url-or-slug> <id>/ },
     { args: ['reopen'], error: /usage: share reopen <url-or-slug> <id>/ },
   ])('gives a usage error for $args and makes no request', async ({ args, error }) => {
@@ -248,6 +284,28 @@ describe('deslug', () => {
     expect(deslug('https://shares.metabase.fyi/report-a3f2b/')).toBe('report-a3f2b')
     expect(deslug('https://shares.metabase.fyi/report-a3f2b/sub/a%20b.md?x=1')).toBe('report-a3f2b/sub/a b.md')
     expect(deslug('report-a3f2b')).toBe('report-a3f2b')
+  })
+
+  it('reads the share of a share page URL', () => {
+    expect(deslug('https://app.shares.metabase.fyi/_s/report-a3f2b?v=2#comments')).toBe('report-a3f2b')
+  })
+})
+
+describe('linkedComment', () => {
+  it('reads the comment of a file URL', () => {
+    expect(linkedComment('https://shares.test/doc-a1/notes/a%20b.md?comment=c01')).toBe('c01')
+    expect(linkedComment('https://shares.test/doc-a1@2/a.html?x=1&comment=c01#top')).toBe('c01')
+    expect(linkedComment('https://shares.test/doc-a1/a.html?comments=0')).toBeUndefined()
+    expect(linkedComment('https://shares.test/doc-a1/a.html#/x?comment=c01')).toBeUndefined()
+  })
+
+  it('reads the comment of a share page URL', () => {
+    expect(linkedComment('https://app.test/_s/doc-a1#cm-c01')).toBe('c01')
+    expect(linkedComment('https://app.test/_s/doc-a1?v=2#cm-c01')).toBe('c01')
+    expect(linkedComment('https://app.test/_s/doc-a1#comments')).toBeUndefined()
+    // a heading of the page
+    expect(linkedComment('https://shares.test/doc-a1/index.md#cm-notes')).toBeUndefined()
+    expect(linkedComment('doc-a1')).toBeUndefined()
   })
 })
 

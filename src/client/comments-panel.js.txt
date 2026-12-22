@@ -91,6 +91,13 @@
       form.elements.body.focus()
     } else if (m.type === 'show') {
       show(String(m.id))
+    } else if (m.type === 'open') {
+      // the link of a comment or a reply
+      var c = document.getElementById('cm-' + String(m.id)), th = c && c.closest('article[data-t]')
+      if (!th) return
+      show(th.getAttribute('data-t'))
+      c.scrollIntoView({ block: 'nearest' })
+      send({ type: 'goto', id: th.getAttribute('data-t') })
     } else if (m.type === 'placed' && Array.isArray(m.list)) {
       arrange(m.list)
     } else if (m.type === 'check' && typeof m.key === 'string' && typeof m.on === 'boolean') {
@@ -111,6 +118,26 @@
         .catch(function () { send({ type: 'checks', checks: null, error: 'not saved' }) })
     })
   }
+
+  // Copy link of a comment. The panel has no toast: a tag next to the
+  // button shows the result.
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest && e.target.closest('button.cp')
+    if (!b) return
+    var p
+    try { p = navigator.clipboard.writeText(new URL(b.getAttribute('data-u'), location.href).href) } catch (err) { p = Promise.reject(err) }
+    var say = function (text) {
+      var old = b.parentElement.querySelector('.cm-cp')
+      if (old) old.remove()
+      var tag = document.createElement('span')
+      tag.className = 'cm-cp'
+      tag.setAttribute('role', 'status')
+      tag.textContent = text
+      b.before(tag)
+      setTimeout(function () { tag.remove() }, 1500)
+    }
+    p.then(function () { say('Link copied') }, function () { say('Could not copy') })
+  })
 
   // a click on the quote of a thread shows its place on the page
   document.addEventListener('click', function (e) {

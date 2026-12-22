@@ -40,6 +40,8 @@ function cmStart(ui) {
   }
   var frame = document.createElement('iframe')
   frame.title = 'Comments'
+  // the Copy link buttons of the panel
+  frame.allow = 'clipboard-write ' + APP
   var btn = ui.btn, doc = ui.doc()
 
   var ready = false, queue = []
@@ -51,6 +53,8 @@ function cmStart(ui) {
   var ranges = {}
   var nodes = [], starts = []
   var focus = null, pending = null
+  // a thread to scroll to when it gets a place
+  var jump = null
   // A dynamic page can get its text after the load. Until it is settled, a
   // thread with no place has the state `wait`, not `outdated`.
   var settled = !ui.dynamic
@@ -174,6 +178,7 @@ function cmStart(ui) {
       }
       set('', marks); set('-near', near); set('-on', on)
     }
+    if (jump && ranges[jump]) { var to = jump; jump = null; scrollTo(ranges[to]) }
     // the frame gets all places when it sends its threads
     if (fresh && ready) post({ type: 'placed', list: report })
   }
@@ -219,9 +224,10 @@ function cmStart(ui) {
   // show the place of a thread on the page
   function goTo(id, scroll) {
     focus = id
+    jump = scroll ? id : null
     place()
-    var r = ranges[id]
-    if (!r || !scroll) return
+  }
+  function scrollTo(r) {
     var top = r.getBoundingClientRect().top
     if (top >= 60 && top <= window.innerHeight - 80 && r.getClientRects().length) return
     if (ui.dynamic) {
@@ -259,6 +265,11 @@ function cmStart(ui) {
       checks = m.checks
       applyChecks(true)
     }
+  })
+
+  // the reader moves on the page: no late scroll
+  ;['wheel', 'pointerdown', 'keydown'].forEach(function (type) {
+    document.addEventListener(type, function () { jump = null }, { capture: true, passive: true })
   })
 
   btn.addEventListener('click', function () { open(!ui.isOpen()) })
@@ -360,6 +371,14 @@ function cmStart(ui) {
   var was = ''
   try { was = sessionStorage.getItem('cmo') || '' } catch (e) {}
   if (was) open(true)
+  // ?comment=<id>, the link of a comment: open its thread. Not on a reload:
+  // the auto-refresh must not move the reader back.
+  var linked = new URLSearchParams(location.search).get('comment')
+  var nav = performance.getEntriesByType('navigation')[0]
+  if (linked && !(nav && nav.type === 'reload')) {
+    post({ type: 'open', id: linked })
+    open(true)
+  }
   frame.src = src.href
   ui.box.appendChild(frame)
 }

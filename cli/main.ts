@@ -11,7 +11,7 @@ import type {
 } from '../src/api-types'
 import { filePathUrl, parseLines, parseViews } from '../src/api-types'
 import { DEFAULT_APP, loadConfig, loginConfigPath, updateConfig, type Config } from './config'
-import { collect, defaultName, deslug, localCopy, localPath, mirror, randomSuffix, readBytes, sha256, type LocalFile } from './files'
+import { collect, defaultName, deslug, linkedComment, localCopy, localPath, mirror, randomSuffix, readBytes, sha256, type LocalFile } from './files'
 import { client, HttpError, pool, sleep, UsageError, type Client } from './http'
 import {
   binaryName, fetchBinary, installCommand, isNewer, latestRelease, NotWritable, refreshSkill, releaseBase, replaceBinary,
@@ -39,13 +39,17 @@ export const HELP = `usage: share <file-or-dir> [name]        publish (new slug 
        share comments <url-or-slug>[/file] [--file <path>] [--all]
                                          open comment threads of a share or of one
                                          file; --all adds the resolved ones
+       share comments <comment-link>     the thread of that comment, open or resolved
        share comment <url-or-slug>[/file] -m <text> [--file <path>] [--quote <text>]
                                          start a thread on the share, on a file, or
                                          on text of a file (--quote)
        share comment <url-or-slug> --reply <id> -m <text>
                                          reply to a thread
+       share comment <comment-link> -m <text>
+                                         reply to the thread of that comment
        share resolve <url-or-slug> <id>  resolve a thread
        share reopen <url-or-slug> <id>   open a resolved thread again
+                                         (both take a <comment-link> with no id)
        share login [app-url]             approve a new token in the browser, save it
        share logout                      revoke this machine's token
        share whoami                      the account of the saved token
@@ -84,6 +88,9 @@ comment options:
       --quote <text>        the text of the file that the thread is about
       --reply <id>          the thread to reply to (ids: \`share comments\`)
       --all                 comments: resolved threads too
+  <comment-link>            the URL of "Copy link" on a comment in the web app:
+                            https://…/_s/<slug>#cm-<id> or
+                            https://…/<slug>/<file>?comment=<id>
 token options:
       --scope <scope>       read:<collection> or write:<collection>, a trailing *
                             matches any rest (write:metareview/*), or read:org
@@ -462,6 +469,7 @@ async function run(ctx: Ctx, cmd: string, a: string[]) {
     }
     case 'rm': {
       const slug = deslug(need(a[0], 'share rm <url-or-slug>'))
+      if (linkedComment(a[0])) throw new UsageError('share rm deletes a whole share, and this is the link of a comment; delete a comment in the web app')
       if (!slug || slug.includes('/')) throw new UsageError('usage: share rm <url-or-slug> (a whole share, not a file)')
       const out = (await ctx.api.text('DELETE', `/${enc(slug)}/`)).trim()
       ctx.say(out)
@@ -540,32 +548,51 @@ export function threadText(t: CommentThread): string {
 
 const commentsUrl = (slug: string, id?: string) => `/_api/shares/${enc(slug)}/comments${id ? `/${enc(id)}` : ''}`
 
+// the link of a comment on the share page: it works for each comment, also
+// on the whole share and on a file with no comment drawer
+const withUrl = <T extends Comment>(ctx: Ctx, c: T) => ({ ...c, url: `${ctx.cfg.baseUrl}/_s/${enc(c.share)}#cm-${c.id}` })
+
+// The thread of a comment: its first comment or one of its replies.
+async function threadOf(ctx: Ctx, slug: string, id: string) {
+  const threads = await ctx.api.json<CommentThread[]>('GET', commentsUrl(slug))
+  const t = threads.find((x) => x.id === id || x.replies.some((r) => r.id === id))
+  if (!t) throw new Error(`no comment ${id} on ${slug} (deleted?)`)
+  return t
+}
+
 // share comments <url-or-slug>[/file] [--file <path>] [--all]
+// share comments <comment-link>
 async function comments(ctx: Ctx, a: string[]) {
   const { slug, path } = commentTarget(need(a[0], 'share comments <url-or-slug>[/file] [--file <path>] [--all]'), ctx.opts.file)
+  const linked = linkedComment(a[0])
+  if (linked && ctx.opts.file !== undefined) throw new UsageError('share comments: a comment link names one thread; leave out --file')
   const q = new URLSearchParams()
   if (!ctx.opts.all) q.set('open', '1')
   if (path) q.set('path', path)
-  const threads = await ctx.api.json<CommentThread[]>('GET', `${commentsUrl(slug)}${q.size ? `?${q}` : ''}`)
+  const threads = linked ? [await threadOf(ctx, slug, linked)]
+    : await ctx.api.json<CommentThread[]>('GET', `${commentsUrl(slug)}${q.size ? `?${q}` : ''}`)
   if (!threads.length && !ctx.opts.json) ctx.note(ctx.opts.all ? 'no comments' : 'no open comments (--all shows resolved ones)')
   else ctx.say(threads.map(threadText).join('\n\n'))
-  ctx.emit(threads)
+  ctx.emit(threads.map((t) => ({ ...withUrl(ctx, t), replies: t.replies.map((r) => withUrl(ctx, r)) })))
 }
 
 // share comment <url-or-slug>[/file] -m <text> [--file <path>] [--quote <text>] [--reply <id>]
+// share comment <comment-link> -m <text>: a reply
 async function comment(ctx: Ctx, a: string[]) {
   const { opts } = ctx
   const usage = 'share comment <url-or-slug>[/file] -m <text> [--file <path>] [--quote <text>] | --reply <id> -m <text>'
   const { slug, version, path } = commentTarget(need(a[0], usage), opts.file)
   if (opts.body === undefined) throw new UsageError(`usage: ${usage}`)
-  if (opts.reply !== undefined && (opts.file !== undefined || opts.quote !== undefined)) {
-    throw new UsageError('share comment --reply: a reply goes to its thread; leave out --file and --quote')
+  const linked = linkedComment(a[0])
+  if ((opts.reply !== undefined || linked) && (opts.file !== undefined || opts.quote !== undefined)) {
+    throw new UsageError('share comment: a reply (--reply, or a comment link) goes to its thread; leave out --file and --quote')
   }
   if (opts.quote !== undefined && !path) throw new UsageError('share comment --quote: name the file (--file <path>, or a file URL)')
   const body = opts.body === '-' ? new TextDecoder().decode(await ctx.io.stdin()).trim() : opts.body
   if (!body.trim()) throw new UsageError('share comment: the comment is empty')
-  const req: CommentCreate = opts.reply !== undefined
-    ? { body, parent: opts.reply }
+  const parent = opts.reply ?? (linked && (await threadOf(ctx, slug, linked)).id)
+  const req: CommentCreate = parent !== undefined
+    ? { body, parent }
     : {
         body,
         ...(path && { path }),
@@ -574,18 +601,19 @@ async function comment(ctx: Ctx, a: string[]) {
       }
   const c = await ctx.api.json<Comment>('POST', commentsUrl(slug), { json: req })
   ctx.say(c.parent ? `replied to ${c.parent}: ${c.id}` : `started thread ${c.id}${c.path ? ` on ${c.path}` : ''}`)
-  ctx.emit(c)
+  ctx.emit(withUrl(ctx, c))
 }
 
-// share resolve|reopen <url-or-slug> <id>
+// share resolve|reopen <url-or-slug> <id> | <comment-link>
 async function resolve(ctx: Ctx, cmd: string, a: string[]) {
-  const usage = `share ${cmd} <url-or-slug> <id>`
+  const usage = `share ${cmd} <url-or-slug> <id> | <comment-link>`
   const { slug } = commentTarget(need(a[0], usage))
-  const id = need(a[1], usage)
+  const linked = linkedComment(a[0])
+  const id = a[1] ?? (linked ? (await threadOf(ctx, slug, linked)).id : need(a[1], usage))
   const u: CommentUpdate = { resolved: cmd === 'resolve' }
   const c = await ctx.api.json<Comment>('POST', commentsUrl(slug, id), { json: u })
   ctx.say(`${cmd === 'resolve' ? 'resolved' : 'reopened'} ${c.id}`)
-  ctx.emit(c)
+  ctx.emit(withUrl(ctx, c))
 }
 
 // CLI tokens: your own, or (admin, --service) service tokens
