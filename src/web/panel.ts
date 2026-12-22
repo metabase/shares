@@ -19,7 +19,7 @@ import type { Env } from '../env'
 import { contentBase } from '../origins'
 import { THEME_CSS, esc } from '../render/page'
 import { canRead, isQueryStore, StoreError, type Check, type ShareStore } from '../store'
-import { COMMENT_STYLE, commentPanel, commentPost, openCount } from './comments'
+import { COMMENT_STYLE, commentPanel, commentPost, encPath, openCount } from './comments'
 import { STYLE_CSS } from './shell'
 import PANEL_JS from '../client/comments-panel.js.txt' // text module
 
@@ -104,6 +104,9 @@ export async function panelPage(url: URL, env: Env, store: ShareStore, email: st
   const threads = await store.comments(slug, { path })
   const open = threads.filter((t) => t.resolvedAt === null)
   const page = `/_s/${encodeURIComponent(slug)}`
+  // a file that the live version does not have: the version that the reader sees
+  const live = (await store.shareManifest(slug))?.files.some((f) => f.path === path)
+  const at = encodeURIComponent(slug) + (live ? '' : `@${version}`)
   const data = {
     parent: contentBase(url, env),
     limits: COMMENT_LIMITS,
@@ -115,6 +118,7 @@ export async function panelPage(url: URL, env: Env, store: ShareStore, email: st
   return doc(url, env, `${commentPanel(threads, {
     action: self(url, slug, path, version), base: contentBase(url, env), slug, live: share.version,
     files: [], email, remove: 'none', target: '_blank',
+    page: `${contentBase(url, env)}/${at}/${encPath(path)}`,
   }, path, version)}
 <p class="cm-more"><a href="${esc(page)}#comments" target="_blank" rel="noopener">All comments of this share</a>. Delete a comment there.</p>
 <script type="application/json" id="cm-data">${json(data)}</script>`)

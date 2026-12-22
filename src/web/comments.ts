@@ -26,6 +26,9 @@ export interface CommentView {
   // the window that links to share content open in; the panel is in a
   // frame and gives "_blank"
   target?: string
+  // the URL of the page that shows the comments next to the text: Copy link
+  // then gives this page with ?comment=<id>. Default: the share page.
+  page?: string
 }
 
 // Put it before the section. All rules are under .cm.
@@ -88,7 +91,7 @@ export function commentText(body: string) {
   return out + esc(body.slice(at))
 }
 
-const encPath = (p: string) => p.split('/').map(encodeURIComponent).join('/')
+export const encPath = (p: string) => p.split('/').map(encodeURIComponent).join('/')
 
 const form = (v: CommentView, action: string, body: string, cls = '', id = '') =>
   `<form method="post" action="${esc(v.action)}"${cls ? ` class="${cls}"` : ''}${id ? ` id="${id}"` : ''}><input type="hidden" name="action" value="${action}">${body}</form>`
@@ -109,8 +112,7 @@ function comment(c: Comment, v: CommentView) {
   const on = c.parent ? '' : `<span>on <a href="${esc(`${v.base}/${encodeURIComponent(v.slug)}@${c.version}/${encPath(c.path)}`)}"${
     v.target ? ` target="${v.target}" rel="noopener"` : ''}>v${c.version}</a>${
     c.version === v.live ? '' : ' <span class="tag">older version</span>'}</span>`
-  // relative: the share page and the panel are both on the app host
-  const link = copyLink(`/_s/${encodeURIComponent(v.slug)}#cm-${c.id}`)
+  const link = copyLink(v.page ? `${v.page}?comment=${c.id}` : `/_s/${encodeURIComponent(v.slug)}#cm-${c.id}`)
   return `<div class="cm-c" id="cm-${esc(c.id)}"><p class="cm-h">${person(c.author)}${when(c.createdAt)}${
     c.editedAt ? `<span title="${new Date(c.editedAt).toISOString()}">edited</span>` : ''}${on}${link}</p>${
     c.anchor ? `<blockquote class="cm-q">${esc(c.anchor.exact)}</blockquote>` : ''}

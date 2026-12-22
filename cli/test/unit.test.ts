@@ -227,8 +227,8 @@ describe('share comments, comment, resolve, reopen', () => {
   const list = { call: 'GET /_api/shares/doc-a1/comments' }
   const other = { ...thread, id: 'c09', replies: [] }
 
-  it.each(['c01', 'c02'])('prints only the thread of a comment link, open or resolved (%s)', async (id) => {
-    const r = await run(['comments', link + id], [other, { ...thread, resolvedAt: 1, resolvedBy: 'b@metabase.com' }])
+  it.each([`${link}c01`, `${link}c02`, 'https://shares.test/doc-a1/notes/a.md?comment=c02'])('prints only the thread of the comment link %s, open or resolved', async (url) => {
+    const r = await run(['comments', url], [other, { ...thread, resolvedAt: 1, resolvedBy: 'b@metabase.com' }])
     expect(r.reqs).toEqual([list])
     expect(r.stdout).toMatch(/^c01  resolved by b@metabase.com/)
     expect(r.stdout).not.toContain('c09')
@@ -292,7 +292,14 @@ describe('deslug', () => {
 })
 
 describe('linkedComment', () => {
-  it('reads the comment of a share page URL only', () => {
+  it('reads the comment of a file URL', () => {
+    expect(linkedComment('https://shares.test/doc-a1/notes/a%20b.md?comment=c01')).toBe('c01')
+    expect(linkedComment('https://shares.test/doc-a1@2/a.html?x=1&comment=c01#top')).toBe('c01')
+    expect(linkedComment('https://shares.test/doc-a1/a.html?comments=0')).toBeUndefined()
+    expect(linkedComment('https://shares.test/doc-a1/a.html#/x?comment=c01')).toBeUndefined()
+  })
+
+  it('reads the comment of a share page URL', () => {
     expect(linkedComment('https://app.test/_s/doc-a1#cm-c01')).toBe('c01')
     expect(linkedComment('https://app.test/_s/doc-a1?v=2#cm-c01')).toBe('c01')
     expect(linkedComment('https://app.test/_s/doc-a1#comments')).toBeUndefined()

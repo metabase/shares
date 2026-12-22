@@ -130,8 +130,9 @@ share resolve <url-or-slug> <id>                # resolve a thread
 share reopen <url-or-slug> <id>                 # open it again
 ```
 
-A link `https://app.shares.metabase.fyi/_s/<slug>#cm-<id>` ("Copy link" in the
-web app) names one comment. When the user gives you one, work on that thread
+A link `https://shares.metabase.fyi/<slug>/<file>?comment=<id>` or
+`https://app.shares.metabase.fyi/_s/<slug>#cm-<id>` ("Copy link" in the web
+app) names one comment. When the user gives you one, work on that thread
 only. Quote the link in the shell. It takes the place of the slug and the id:
 
 ```bash
@@ -141,8 +142,8 @@ share resolve '<comment-link>'                  # resolve it (reopen: the same)
 ```
 
 The link of a reply names its thread; the id in the link says which reply the
-user means. If the CLI answers that the share `_s` does not exist, it is too
-old: `share update`. To point the user at a comment, give them its `url` from
+user means. If the CLI answers that the share `_s` does not exist, or
+prints other threads too, it is too old: `share update`. To point the user at a comment, give them its `url` from
 `--json`.
 
 When the user asks you to address the comments on a share:

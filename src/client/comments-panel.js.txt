@@ -91,6 +91,13 @@
       form.elements.body.focus()
     } else if (m.type === 'show') {
       show(String(m.id))
+    } else if (m.type === 'open') {
+      // the link of a comment or a reply
+      var c = document.getElementById('cm-' + String(m.id)), th = c && c.closest('article[data-t]')
+      if (!th) return
+      show(th.getAttribute('data-t'))
+      c.scrollIntoView({ block: 'nearest' })
+      send({ type: 'goto', id: th.getAttribute('data-t') })
     } else if (m.type === 'placed' && Array.isArray(m.list)) {
       arrange(m.list)
     } else if (m.type === 'check' && typeof m.key === 'string' && typeof m.on === 'boolean') {

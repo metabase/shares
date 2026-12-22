@@ -27,10 +27,12 @@ export function deslug(arg: string): string {
   return a.split('/').map((s) => { try { return decodeURIComponent(s) } catch { return s } }).join('/')
 }
 
-// The comment that a pasted link names: <app>/_s/<slug>#cm-<id>. The
-// fragment of any other URL is a heading of the page.
+// The comment that a pasted link names: <app>/_s/<slug>#cm-<id>, or
+// <content>/<slug>/<file>?comment=<id>. The fragment of a file URL is a
+// heading of the page.
 export function linkedComment(arg: string): string | undefined {
-  return /^[^:/]+:\/\/[^/]+\/_s\/[^#]*#cm-(.+)$/.exec(arg)?.[1]
+  if (!arg.includes('://')) return undefined
+  return /^[^:/]+:\/\/[^/]+\/_s\/[^#]*#cm-(.+)$/.exec(arg)?.[1] ?? /^[^?#]*\?(?:[^#]*&)?comment=([^&#]+)/.exec(arg)?.[1]
 }
 
 // file:// URLs (drag and drop, "Copy as URL") and paths relative to cwd

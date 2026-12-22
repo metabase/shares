@@ -103,10 +103,11 @@ share reopen <url-or-slug> <id>
 share comments <comment-link>                             # one thread, open or resolved
 ```
 
-**Copy link** on a comment or a reply gives its link, `<app>/_s/<slug>#cm-<id>`, to send to a
-person or an agent. It opens the share page at the comment. `share comments`, `share comment` (a
+**Copy link** on a comment or a reply gives its link, to send to a person or an agent. In the
+drawer it is the file, `<content>/<slug>/<file>?comment=<id>`: the page opens with the drawer at
+the comment and scrolls to its text. On the share page it is `<app>/_s/<slug>#cm-<id>`. `share comments`, `share comment` (a
 reply), `share resolve` and `share reopen` take it in place of the slug and the id; the link of a
-reply names its thread. With `--json` each comment has its link as `url`.
+reply names its thread. With `--json` each comment has its share page link as `url`.
 
 A thread keeps the version of the share it was written on, and a thread on text keeps an anchor:
 the quoted text, the text before and after it, its offset and the nearest heading. When the file

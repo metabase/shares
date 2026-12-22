@@ -89,7 +89,8 @@ comment options:
       --reply <id>          the thread to reply to (ids: \`share comments\`)
       --all                 comments: resolved threads too
   <comment-link>            the URL of "Copy link" on a comment in the web app:
-                            https://…/_s/<slug>#cm-<id>
+                            https://…/_s/<slug>#cm-<id> or
+                            https://…/<slug>/<file>?comment=<id>
 token options:
       --scope <scope>       read:<collection> or write:<collection>, a trailing *
                             matches any rest (write:metareview/*), or read:org
@@ -547,7 +548,8 @@ export function threadText(t: CommentThread): string {
 
 const commentsUrl = (slug: string, id?: string) => `/_api/shares/${enc(slug)}/comments${id ? `/${enc(id)}` : ''}`
 
-// the link of a comment, as "Copy link" in the web app gives it
+// the link of a comment on the share page: it works for each comment, also
+// on the whole share and on a file with no comment drawer
 const withUrl = <T extends Comment>(ctx: Ctx, c: T) => ({ ...c, url: `${ctx.cfg.baseUrl}/_s/${enc(c.share)}#cm-${c.id}` })
 
 // The thread of a comment: its first comment or one of its replies.
